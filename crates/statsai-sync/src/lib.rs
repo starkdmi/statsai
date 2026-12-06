@@ -337,6 +337,18 @@ fn validate_sync_ack(batch: &SyncBatch, ack: &SyncAck) -> Result<()> {
         ack.duplicates.account_evidence_summaries,
     )?;
     validate_sync_ack_counts(
+        "activity_rollups",
+        batch.activity_rollups.len() as u64,
+        ack.accepted.activity_rollups,
+        ack.duplicates.activity_rollups,
+    )?;
+    validate_sync_ack_counts(
+        "activity_coverage",
+        batch.activity_coverage.len() as u64,
+        ack.accepted.activity_coverage,
+        ack.duplicates.activity_coverage,
+    )?;
+    validate_sync_ack_counts(
         "sessions",
         batch.sessions.len() as u64,
         ack.accepted.sessions,
@@ -759,6 +771,48 @@ mod tests {
         batch.schema_version = SYNC_BATCH_V6_SCHEMA_VERSION.to_string();
         ack.schema_version = SYNC_ACK_V6_SCHEMA_VERSION.to_string();
         validate_sync_ack(&batch, &ack).expect("matching v6 schemas");
+    }
+
+    #[test]
+    fn sync_ack_must_account_for_activity_collections() {
+        let batch = SyncBatch {
+            activity_coverage: vec![statsai_core::ActivityCoverageV1 {
+                schema_version: statsai_core::ACTIVITY_COVERAGE_SCHEMA_VERSION.to_string(),
+                coverage_id: "activity-coverage-1".to_string(),
+                device_id: "device".to_string(),
+                source_id: statsai_core::SourceId("source_1".to_string()),
+                provider: "codex".to_string(),
+                day: "2026-06-20".to_string(),
+                day_end: "2026-06-20".to_string(),
+                kind: statsai_core::ActivityKind::Tool,
+                level: statsai_core::ActivityCoverageLevel::Complete,
+                evidence: "codex-native-items".to_string(),
+                parser_revision: statsai_core::ACTIVITY_PARSER_REVISION.to_string(),
+            }],
+            ..empty_batch()
+        };
+        let mut ack: SyncAck =
+            serde_json::from_str(&test_ack_json("batch_1", 0, 0, Vec::new())).expect("ack");
+
+        let error = validate_sync_ack(&batch, &ack).expect_err("coverage missing from the ack");
+        assert!(
+            error
+                .to_string()
+                .contains("activity_coverage count mismatch"),
+            "{error}"
+        );
+
+        ack.accepted.activity_coverage = 1;
+        validate_sync_ack(&batch, &ack).expect("coverage accounted for");
+
+        ack.accepted.activity_rollups = 1;
+        let error = validate_sync_ack(&batch, &ack).expect_err("rollups the batch did not carry");
+        assert!(
+            error
+                .to_string()
+                .contains("activity_rollups count mismatch"),
+            "{error}"
+        );
     }
 
     #[test]
