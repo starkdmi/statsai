@@ -1,7 +1,9 @@
 use super::logout::{
     logout_backend, logout_from_base, post_device_logout, revoke_server_session, ServerRevocation,
 };
-use super::session::{with_device_id_retry, DeviceSessionRequestError};
+use super::session::{
+    device_session_request_error, with_device_id_retry, DeviceSessionRequestError,
+};
 use super::*;
 use std::cell::Cell;
 use std::io::Write;
@@ -1692,4 +1694,24 @@ fn open_session_algorithms(log: &str) -> Vec<String> {
         }
     }
     algorithms
+}
+
+#[test]
+fn device_session_errors_escape_terminal_controls_in_the_body() {
+    let DeviceSessionRequestError::Fatal(error) = device_session_request_error(
+        "device exchange failed",
+        500,
+        "denied\u{1b}]52;c;eA==\u{7}".to_string(),
+    ) else {
+        panic!("a 500 is fatal");
+    };
+    assert_eq!(
+        error.to_string(),
+        "device exchange failed (HTTP 500): denied\\u{1b}]52;c;eA==\\u{7}"
+    );
+
+    assert!(matches!(
+        device_session_request_error("x", 409, r#"{"error":"invalid_device_id"}"#.to_string()),
+        DeviceSessionRequestError::InvalidDeviceId
+    ));
 }

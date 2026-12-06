@@ -11,6 +11,8 @@ pub const JSON_RESPONSE_LIMIT_HEALTH: usize = 64 * 1024;
 pub const JSON_RESPONSE_LIMIT_AUTH: usize = 1024 * 1024;
 /// Sync acknowledgements, task feeds, and other JSON API payloads.
 pub const JSON_RESPONSE_LIMIT_DEFAULT: usize = 10 * 1024 * 1024;
+/// The part of an HTTP error body that is read for its message or error code.
+pub const HTTP_ERROR_BODY_LIMIT: usize = 64 * 1024;
 
 /// Failure while reading or parsing a size-limited JSON payload.
 #[derive(Debug, Error)]
@@ -92,6 +94,20 @@ fn read_limited_bytes<R: Read>(
     Ok(buffer)
 }
 
+/// The body of an HTTP error response, as text: its first
+/// [`HTTP_ERROR_BODY_LIMIT`] bytes, with invalid UTF-8 replaced. The rest is
+/// not read. A read that fails part way keeps what arrived before it.
+///
+/// The text is the server's, control characters included: pass it through
+/// [`crate::terminal_safe`] before it is printed.
+pub fn read_http_error_body(reader: impl Read) -> String {
+    let mut body = Vec::new();
+    let _ = reader
+        .take(HTTP_ERROR_BODY_LIMIT as u64)
+        .read_to_end(&mut body);
+    String::from_utf8_lossy(&body).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,6 +145,17 @@ mod tests {
         )
         .expect_err("gzip overflow");
         assert!(matches!(error, JsonLimitError::TooLarge { .. }));
+    }
+
+    #[test]
+    fn an_http_error_body_is_read_up_to_its_limit() {
+        assert_eq!(read_http_error_body(Cursor::new(b"not found")), "not found");
+        let long = vec![b'x'; HTTP_ERROR_BODY_LIMIT + 1];
+        assert_eq!(
+            read_http_error_body(Cursor::new(long)).len(),
+            HTTP_ERROR_BODY_LIMIT
+        );
+        assert_eq!(read_http_error_body(Cursor::new(b"a\xffb")), "a\u{fffd}b");
     }
 
     #[test]

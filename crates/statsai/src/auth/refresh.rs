@@ -63,14 +63,18 @@ pub(crate) fn refresh_cloudflare_access_token(
         Err(error) => {
             match *error {
                 ureq::Error::Status(code, response) => {
-                    let body = response.into_string().unwrap_or_default();
+                    let body = statsai_core::read_http_error_body(response.into_reader());
                     if code == 400 || code == 401 {
                         let _ = std::fs::remove_file(path);
                         let _ = clear_pending_refresh_rotation(path);
                         delete_tokens_from_keyring(credentials);
                         bail!("Cloudflare device session expired. Please run 'statsai auth login' again.");
                     }
-                    bail!("Cloudflare token refresh failed (HTTP {}): {}", code, body);
+                    bail!(
+                        "Cloudflare token refresh failed (HTTP {}): {}",
+                        code,
+                        statsai_core::terminal_safe(&body)
+                    );
                 }
                 error => bail!("Cloudflare token refresh failed: {}", error),
             }

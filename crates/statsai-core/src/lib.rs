@@ -11,6 +11,7 @@ mod paths;
 mod quota;
 mod report;
 mod tasks;
+mod terminal;
 mod types;
 
 pub use account_plan::*;
@@ -20,13 +21,15 @@ pub use code_changes::*;
 pub use daemon_presence::*;
 pub use ids::*;
 pub use json_limit::{
-    read_encoded_json_limited, read_json_limited, JsonLimitError, JSON_RESPONSE_LIMIT_AUTH,
-    JSON_RESPONSE_LIMIT_DEFAULT, JSON_RESPONSE_LIMIT_HEALTH,
+    read_encoded_json_limited, read_http_error_body, read_json_limited, JsonLimitError,
+    HTTP_ERROR_BODY_LIMIT, JSON_RESPONSE_LIMIT_AUTH, JSON_RESPONSE_LIMIT_DEFAULT,
+    JSON_RESPONSE_LIMIT_HEALTH,
 };
 pub use paths::*;
 pub use quota::*;
 pub use report::*;
 pub use tasks::*;
+pub use terminal::terminal_safe;
 pub use types::*;
 
 pub const USAGE_EVENT_SCHEMA_VERSION: &str = "usage_event.v1";

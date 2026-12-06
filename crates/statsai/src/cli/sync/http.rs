@@ -644,8 +644,11 @@ pub(crate) fn http_task_verification_feed_url(endpoint: &str) -> Option<String> 
 fn http_request_error(action: &str, error: ureq::Error) -> anyhow::Error {
     match error {
         ureq::Error::Status(code, response) => {
-            let body = response.into_string().unwrap_or_default();
-            anyhow::anyhow!("HTTP {action} failed (HTTP {code}): {body}")
+            let body = statsai_core::read_http_error_body(response.into_reader());
+            anyhow::anyhow!(
+                "HTTP {action} failed (HTTP {code}): {}",
+                statsai_core::terminal_safe(&body)
+            )
         }
         other => anyhow::anyhow!("HTTP {action} failed: {other}"),
     }

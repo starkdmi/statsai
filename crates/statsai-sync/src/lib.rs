@@ -97,14 +97,20 @@ impl HttpSink {
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
                     .map(str::to_string);
-                let body = response.into_string().unwrap_or_default();
+                let body = statsai_core::read_http_error_body(response.into_reader());
                 if let Some(detail) = unrecognized_field_detail(&body) {
-                    bail!("sync endpoint returned HTTP {code}: {detail}");
+                    bail!(
+                        "sync endpoint returned HTTP {code}: {}",
+                        statsai_core::terminal_safe(&detail)
+                    );
                 }
                 let truncated = body.trim().chars().take(200).collect::<String>();
                 bail!(
                     "sync endpoint returned HTTP {code}: {}",
-                    http_sync_error_detail(&truncated, retry_after.as_deref())
+                    statsai_core::terminal_safe(&http_sync_error_detail(
+                        &truncated,
+                        retry_after.as_deref()
+                    ))
                 );
             }
             Err(error) => bail!("sync endpoint request failed: {}", error),
@@ -604,6 +610,27 @@ mod tests {
         let error = sink.send(&empty_batch()).expect_err("500 should fail");
         handle.join().expect("server thread");
         assert!(error.to_string().contains("HTTP 500"));
+    }
+
+    #[test]
+    fn http_sink_escapes_terminal_controls_in_an_error_body() {
+        let server = Server::http("127.0.0.1:0").expect("server");
+        let endpoint = format!("http://{}/v1/sync/batches", server.server_addr());
+        let handle = std::thread::spawn(move || {
+            let request = server.recv().expect("request");
+            request
+                .respond(Response::from_string("bad\u{1b}[2Jgateway\rok").with_status_code(502))
+                .expect("respond");
+        });
+
+        let sink = HttpSink::new(endpoint, None).expect("sink");
+        let error = sink.send(&empty_batch()).expect_err("502 should fail");
+        handle.join().expect("server thread");
+        let message = error.to_string();
+        assert!(
+            message.ends_with("HTTP 502: bad\\u{1b}[2Jgateway\\u{d}ok"),
+            "{message}"
+        );
     }
 
     #[test]
