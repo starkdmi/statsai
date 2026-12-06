@@ -731,6 +731,33 @@ fn only_the_configured_hosted_endpoint_requires_a_device_login() {
 }
 
 #[test]
+fn device_login_is_sent_only_to_the_configured_api() {
+    let hosted = "https://api.example.com/api/sync/batches";
+    let custom = "https://sync.example.com/api/sync/batches";
+
+    assert_eq!(
+        device_login_token(hosted, hosted, false, || Ok(Some("device".to_string())))
+            .expect("hosted endpoint"),
+        Some("device".to_string())
+    );
+    let error = device_login_token(hosted, hosted, false, || Ok(None))
+        .expect_err("hosted endpoint needs a login");
+    assert!(error.to_string().contains("statsai auth login"));
+
+    for required in [false, true] {
+        let result = device_login_token(custom, hosted, required, || {
+            panic!("device login loaded for another endpoint")
+        });
+        if required {
+            let error = result.expect_err("another endpoint needs its own token");
+            assert!(error.to_string().contains("--auth-token"));
+        } else {
+            assert_eq!(result.expect("optional token"), None);
+        }
+    }
+}
+
+#[test]
 fn custom_http_endpoint_skips_optional_remote_preflight() {
     let command = SyncCommand {
         auth_token: Some("token".to_string()),

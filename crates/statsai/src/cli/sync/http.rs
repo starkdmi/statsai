@@ -460,8 +460,13 @@ fn hosted_http_sync_endpoint() -> String {
     )
 }
 
+/// The bearer token to send to `endpoint`.
+///
+/// `--auth-token` and `STATSAI_SYNC_TOKEN` are sent to whichever endpoint was
+/// chosen. The stored device login is not: see [`device_login_token`].
 pub(crate) fn resolve_http_auth_token(
     command: &SyncCommand,
+    endpoint: &str,
     required: bool,
 ) -> Result<Option<String>> {
     if let Some(token) = command
@@ -481,14 +486,36 @@ pub(crate) fn resolve_http_auth_token(
         return Ok(Some(token));
     }
 
-    let token = auth::get_or_refresh_token()?;
-    if required {
-        Ok(Some(token.context(
-            "device login required; run `statsai auth login` first",
-        )?))
-    } else {
-        Ok(token)
+    device_login_token(
+        endpoint,
+        &hosted_http_sync_endpoint(),
+        required,
+        auth::get_or_refresh_token,
+    )
+}
+
+/// The stored device login, for `endpoint`.
+///
+/// The login belongs to the configured StatsAI API, so it is loaded only for
+/// that API's batch endpoint, where it is required. Another endpoint gets no
+/// token from it, and fails when `required` says it needs one.
+pub(crate) fn device_login_token(
+    endpoint: &str,
+    hosted_endpoint: &str,
+    required: bool,
+    load_device_login: impl FnOnce() -> Result<Option<String>>,
+) -> Result<Option<String>> {
+    if !http_endpoint_requires_authentication(endpoint, hosted_endpoint) {
+        if required {
+            bail!(
+                "{endpoint} needs --auth-token or STATSAI_SYNC_TOKEN; the device login is sent only to {hosted_endpoint}"
+            );
+        }
+        return Ok(None);
     }
+    Ok(Some(load_device_login()?.context(
+        "device login required; run `statsai auth login` first",
+    )?))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -513,10 +540,7 @@ pub(crate) fn load_http_sync_preflight(
     // Without a token both would be skipped silently and the run would fail
     // later on a bare 401, so the missing login is reported here instead. A
     // self-hosted endpoint may accept unauthenticated batches.
-    let auth_token = resolve_http_auth_token(
-        command,
-        http_endpoint_requires_authentication(endpoint, &hosted_http_sync_endpoint()),
-    )?;
+    let auth_token = resolve_http_auth_token(command, endpoint, false)?;
     let remote = auth_token
         .as_deref()
         .map(|token| http_remote_preflight_status(endpoint, token))
