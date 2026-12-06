@@ -97,14 +97,20 @@ impl HttpSink {
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
                     .map(str::to_string);
-                let body = response.into_string().unwrap_or_default();
+                let body = statsai_core::read_http_error_body(response.into_reader());
                 if let Some(detail) = unrecognized_field_detail(&body) {
-                    bail!("sync endpoint returned HTTP {code}: {detail}");
+                    bail!(
+                        "sync endpoint returned HTTP {code}: {}",
+                        statsai_core::terminal_safe(&detail)
+                    );
                 }
                 let truncated = body.trim().chars().take(200).collect::<String>();
                 bail!(
                     "sync endpoint returned HTTP {code}: {}",
-                    http_sync_error_detail(&truncated, retry_after.as_deref())
+                    terminal_safe_detail(&http_sync_error_detail(
+                        &truncated,
+                        retry_after.as_deref()
+                    ))
                 );
             }
             Err(error) => bail!("sync endpoint request failed: {}", error),
@@ -184,6 +190,16 @@ fn http_sync_error_detail(body: &str, retry_after: Option<&str>) -> String {
         format!("(Retry-After: {retry_after})")
     } else {
         format!("{body} (Retry-After: {retry_after})")
+    }
+}
+
+/// Escapes an error detail for display without breaking a JSON body that
+/// `parse_http_sync_error` reads back for the 413 and 429 retry paths.
+fn terminal_safe_detail(detail: &str) -> std::borrow::Cow<'_, str> {
+    if serde_json::from_str::<serde_json::Value>(detail).is_ok() {
+        statsai_core::terminal_safe_json(detail)
+    } else {
+        statsai_core::terminal_safe(detail)
     }
 }
 
@@ -335,6 +351,18 @@ fn validate_sync_ack(batch: &SyncBatch, ack: &SyncAck) -> Result<()> {
         batch.account_evidence_summaries.len() as u64,
         ack.accepted.account_evidence_summaries,
         ack.duplicates.account_evidence_summaries,
+    )?;
+    validate_sync_ack_counts(
+        "activity_rollups",
+        batch.activity_rollups.len() as u64,
+        ack.accepted.activity_rollups,
+        ack.duplicates.activity_rollups,
+    )?;
+    validate_sync_ack_counts(
+        "activity_coverage",
+        batch.activity_coverage.len() as u64,
+        ack.accepted.activity_coverage,
+        ack.duplicates.activity_coverage,
     )?;
     validate_sync_ack_counts(
         "sessions",
@@ -595,6 +623,52 @@ mod tests {
     }
 
     #[test]
+    fn http_sink_escapes_terminal_controls_in_an_error_body() {
+        let server = Server::http("127.0.0.1:0").expect("server");
+        let endpoint = format!("http://{}/v1/sync/batches", server.server_addr());
+        let handle = std::thread::spawn(move || {
+            let request = server.recv().expect("request");
+            request
+                .respond(Response::from_string("bad\u{1b}[2Jgateway\rok").with_status_code(502))
+                .expect("respond");
+        });
+
+        let sink = HttpSink::new(endpoint, None).expect("sink");
+        let error = sink.send(&empty_batch()).expect_err("502 should fail");
+        handle.join().expect("server thread");
+        let message = error.to_string();
+        assert!(
+            message.ends_with("HTTP 502: bad\\u{1b}[2Jgateway\\u{d}ok"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn http_sink_keeps_an_escaped_json_error_body_parseable() {
+        let server = Server::http("127.0.0.1:0").expect("server");
+        let endpoint = format!("http://{}/v1/sync/batches", server.server_addr());
+        let body = "{\"error\":\"payload too large\u{85}\",\"retryAfterSeconds\":5}";
+        let handle = std::thread::spawn(move || {
+            let request = server.recv().expect("request");
+            request
+                .respond(Response::from_string(body).with_status_code(413))
+                .expect("respond");
+        });
+
+        let sink = HttpSink::new(endpoint, None).expect("sink");
+        let error = sink.send(&empty_batch()).expect_err("413 should fail");
+        handle.join().expect("server thread");
+        let message = error.to_string();
+        let detail = message
+            .strip_prefix("sync endpoint returned HTTP 413:")
+            .expect("status prefix");
+        assert!(!detail.contains('\u{85}'), "{message}");
+        let parsed: serde_json::Value = serde_json::from_str(detail.trim()).expect("JSON body");
+        assert_eq!(parsed["error"], "payload too large\u{85}");
+        assert_eq!(parsed["retryAfterSeconds"], 5);
+    }
+
+    #[test]
     fn http_sink_preserves_json_rate_limit_body() {
         let server = Server::http("127.0.0.1:0").expect("server");
         let endpoint = format!("http://{}/v1/sync/batches", server.server_addr());
@@ -759,6 +833,48 @@ mod tests {
         batch.schema_version = SYNC_BATCH_V6_SCHEMA_VERSION.to_string();
         ack.schema_version = SYNC_ACK_V6_SCHEMA_VERSION.to_string();
         validate_sync_ack(&batch, &ack).expect("matching v6 schemas");
+    }
+
+    #[test]
+    fn sync_ack_must_account_for_activity_collections() {
+        let batch = SyncBatch {
+            activity_coverage: vec![statsai_core::ActivityCoverageV1 {
+                schema_version: statsai_core::ACTIVITY_COVERAGE_SCHEMA_VERSION.to_string(),
+                coverage_id: "activity-coverage-1".to_string(),
+                device_id: "device".to_string(),
+                source_id: statsai_core::SourceId("source_1".to_string()),
+                provider: "codex".to_string(),
+                day: "2026-06-20".to_string(),
+                day_end: "2026-06-20".to_string(),
+                kind: statsai_core::ActivityKind::Tool,
+                level: statsai_core::ActivityCoverageLevel::Complete,
+                evidence: "codex-native-items".to_string(),
+                parser_revision: statsai_core::ACTIVITY_PARSER_REVISION.to_string(),
+            }],
+            ..empty_batch()
+        };
+        let mut ack: SyncAck =
+            serde_json::from_str(&test_ack_json("batch_1", 0, 0, Vec::new())).expect("ack");
+
+        let error = validate_sync_ack(&batch, &ack).expect_err("coverage missing from the ack");
+        assert!(
+            error
+                .to_string()
+                .contains("activity_coverage count mismatch"),
+            "{error}"
+        );
+
+        ack.accepted.activity_coverage = 1;
+        validate_sync_ack(&batch, &ack).expect("coverage accounted for");
+
+        ack.accepted.activity_rollups = 1;
+        let error = validate_sync_ack(&batch, &ack).expect_err("rollups the batch did not carry");
+        assert!(
+            error
+                .to_string()
+                .contains("activity_rollups count mismatch"),
+            "{error}"
+        );
     }
 
     #[test]

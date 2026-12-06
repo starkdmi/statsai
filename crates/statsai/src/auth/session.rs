@@ -196,7 +196,7 @@ pub(crate) fn exchange_cloudflare_device_code(
     let response = match response {
         Ok(response) => response,
         Err(ureq::Error::Status(code, response)) => {
-            let body = response.into_string().unwrap_or_default();
+            let body = statsai_core::read_http_error_body(response.into_reader());
             return Err(device_session_request_error(
                 "Cloudflare device exchange failed",
                 code,
@@ -235,7 +235,7 @@ pub(crate) fn start_headless_device_login(
     let response = match response {
         Ok(response) => response,
         Err(ureq::Error::Status(code, response)) => {
-            let body = response.into_string().unwrap_or_default();
+            let body = statsai_core::read_http_error_body(response.into_reader());
             return Err(device_session_request_error(
                 "Cloudflare headless login start failed",
                 code,
@@ -280,7 +280,7 @@ pub(crate) fn poll_headless_device_login(
         let response = match response {
             Ok(response) => response,
             Err(ureq::Error::Status(code, response)) => {
-                let body = response.into_string().unwrap_or_default();
+                let body = statsai_core::read_http_error_body(response.into_reader());
                 let error = serde_json::from_str::<serde_json::Value>(&body)
                     .ok()
                     .and_then(|json| json["error"].as_str().map(ToOwned::to_owned))
@@ -417,7 +417,10 @@ pub(crate) fn device_session_request_error(
     if code == 409 && response_error_code(&body).as_deref() == Some("invalid_device_id") {
         DeviceSessionRequestError::InvalidDeviceId
     } else {
-        DeviceSessionRequestError::Fatal(anyhow::anyhow!("{context} (HTTP {code}): {body}"))
+        DeviceSessionRequestError::Fatal(anyhow::anyhow!(
+            "{context} (HTTP {code}): {}",
+            statsai_core::terminal_safe(&body)
+        ))
     }
 }
 

@@ -530,8 +530,11 @@ statsai schema sync-batch
 statsai schema cache-report
 ```
 
-HTTP sync uses the stored device session unless `--auth-token` or
-`STATSAI_SYNC_TOKEN` is provided. Access tokens are refreshed automatically.
+HTTP sync to the configured API (the default, or `STATSAI_API_URL`) uses the
+stored device session unless `--auth-token` or `STATSAI_SYNC_TOKEN` is
+provided. The stored session is never sent to any other `--endpoint`; pass
+`--auth-token` or set `STATSAI_SYNC_TOKEN` for those. Access tokens are
+refreshed automatically.
 `statsai auth logout` revokes this device's session on the server before
 clearing local credentials; if the server cannot be reached it still logs out
 locally, and the session expires within 30 days or can be revoked from the

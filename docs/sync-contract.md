@@ -326,7 +326,7 @@ session rollups are stored only by `/api/sync/batches`.
 `/api/sync/batches` is the production contract. A compatible backend should:
 
 - require an authenticated device access token
-- accept `Authorization: Bearer <device_access_token>` from stored auth, `--auth-token`, or `STATSAI_SYNC_TOKEN`
+- accept `Authorization: Bearer <token>`; the CLI sends the token from `--auth-token` or `STATSAI_SYNC_TOKEN`, and sends its stored device login only to the configured API's batch endpoint (`STATSAI_API_URL`, or the default)
 - validate the request body against `sync_batch.v1` through `sync_batch.v6`
 - reject unsupported `schema_version` values
 - deduplicate sources, accounts, source-account assignments, subscriptions, summaries, and equivalent account-plan evidence when server-side deduplication is needed
@@ -537,6 +537,11 @@ Auth token precedence for sync is:
 ```text
 --auth-token > STATSAI_SYNC_TOKEN > stored Cloudflare device access token
 ```
+
+The stored device access token is used only when the endpoint is the
+configured API's batch endpoint (`STATSAI_API_URL`, or the default). Any other
+`--endpoint` gets no token unless `--auth-token` or `STATSAI_SYNC_TOKEN` is
+set, and `--verify` and `--reset-remote` fail without one.
 
 The Worker rejects raw event cloud sync by default and accepts sanitized daily
 summary rollups plus metadata, along with hosted task snapshots and hosted task

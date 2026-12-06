@@ -448,7 +448,7 @@ fn sync_remote_reset(command: SyncCommand, store: &Store) -> Result<()> {
         "warning: --reset-remote deletes mirrored hosted sync data for this paired device. Other paired devices are not affected."
     );
 
-    let auth_token = resolve_http_auth_token(&command, true)?
+    let auth_token = resolve_http_auth_token(&command, &endpoint, true)?
         .context("device login required; run `statsai auth login` first")?;
     let remote = http_remote_reset(&endpoint, &auth_token)?;
     ensure_device_remote_reset_response(&remote)?;
@@ -579,7 +579,7 @@ fn sync_http_verify(command: SyncCommand, store: &Store, device_id: &str) -> Res
     let endpoint = http_sync_endpoint(&command)?;
     let local_state = store.sync_state("http", &endpoint)?;
     let sync_preferences = effective_sync_preferences(store, &command)?;
-    let auth_token = resolve_http_auth_token(&command, true)?
+    let auth_token = resolve_http_auth_token(&command, &endpoint, true)?
         .context("device login required; run `statsai auth login` first")?;
     let report = HttpVerifyReport {
         sink: command.sink,
