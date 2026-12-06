@@ -29,7 +29,7 @@ pub use paths::*;
 pub use quota::*;
 pub use report::*;
 pub use tasks::*;
-pub use terminal::terminal_safe;
+pub use terminal::{terminal_safe, terminal_safe_json};
 pub use types::*;
 
 pub const USAGE_EVENT_SCHEMA_VERSION: &str = "usage_event.v1";

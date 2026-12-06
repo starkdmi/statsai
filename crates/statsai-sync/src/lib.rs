@@ -107,7 +107,7 @@ impl HttpSink {
                 let truncated = body.trim().chars().take(200).collect::<String>();
                 bail!(
                     "sync endpoint returned HTTP {code}: {}",
-                    statsai_core::terminal_safe(&http_sync_error_detail(
+                    terminal_safe_detail(&http_sync_error_detail(
                         &truncated,
                         retry_after.as_deref()
                     ))
@@ -190,6 +190,16 @@ fn http_sync_error_detail(body: &str, retry_after: Option<&str>) -> String {
         format!("(Retry-After: {retry_after})")
     } else {
         format!("{body} (Retry-After: {retry_after})")
+    }
+}
+
+/// Escapes an error detail for display without breaking a JSON body that
+/// `parse_http_sync_error` reads back for the 413 and 429 retry paths.
+fn terminal_safe_detail(detail: &str) -> std::borrow::Cow<'_, str> {
+    if serde_json::from_str::<serde_json::Value>(detail).is_ok() {
+        statsai_core::terminal_safe_json(detail)
+    } else {
+        statsai_core::terminal_safe(detail)
     }
 }
 
@@ -631,6 +641,31 @@ mod tests {
             message.ends_with("HTTP 502: bad\\u{1b}[2Jgateway\\u{d}ok"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn http_sink_keeps_an_escaped_json_error_body_parseable() {
+        let server = Server::http("127.0.0.1:0").expect("server");
+        let endpoint = format!("http://{}/v1/sync/batches", server.server_addr());
+        let body = "{\"error\":\"payload too large\u{85}\",\"retryAfterSeconds\":5}";
+        let handle = std::thread::spawn(move || {
+            let request = server.recv().expect("request");
+            request
+                .respond(Response::from_string(body).with_status_code(413))
+                .expect("respond");
+        });
+
+        let sink = HttpSink::new(endpoint, None).expect("sink");
+        let error = sink.send(&empty_batch()).expect_err("413 should fail");
+        handle.join().expect("server thread");
+        let message = error.to_string();
+        let detail = message
+            .strip_prefix("sync endpoint returned HTTP 413:")
+            .expect("status prefix");
+        assert!(!detail.contains('\u{85}'), "{message}");
+        let parsed: serde_json::Value = serde_json::from_str(detail.trim()).expect("JSON body");
+        assert_eq!(parsed["error"], "payload too large\u{85}");
+        assert_eq!(parsed["retryAfterSeconds"], 5);
     }
 
     #[test]

@@ -41,6 +41,41 @@ pub fn terminal_safe(value: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// [`terminal_safe`] for text that is a valid JSON document, keeping it valid.
+///
+/// Error bodies are shown to a person and also parsed again, so an escape
+/// must not stop the JSON from parsing. In a valid JSON document the
+/// characters [`terminal_safe`] escapes can appear only inside strings, where
+/// each becomes a JSON `\uXXXX` escape that decodes to the same character.
+/// The one exception is a lone `\r`, which can appear only as whitespace
+/// between tokens and becomes a space.
+///
+/// Text that is not valid JSON should go through [`terminal_safe`] instead.
+pub fn terminal_safe_json(json: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut escaped = false;
+    let mut chars = json.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if !is_terminal_control(ch, chars.peek().copied()) {
+            out.push(ch);
+            continue;
+        }
+        escaped = true;
+        if ch == '\r' {
+            out.push(' ');
+        } else {
+            // Every character escaped here is in the Basic Multilingual Plane,
+            // so one `\uXXXX` escape holds it.
+            out.push_str(&format!("\\u{:04x}", u32::from(ch)));
+        }
+    }
+    if escaped {
+        Cow::Owned(out)
+    } else {
+        Cow::Borrowed(json)
+    }
+}
+
 /// C0 controls, DEL and C1 controls, other than a line break, a tab, or a
 /// `\r` immediately followed by a line break; and the bidi embedding,
 /// override and isolate controls.
@@ -49,4 +84,27 @@ fn is_terminal_control(ch: char, next: Option<char>) -> bool {
         return true;
     }
     ch.is_control() && ch != '\n' && ch != '\t' && !(ch == '\r' && next == Some('\n'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_escapes_keep_the_document_parseable_and_equal() {
+        let body = "{\"error\":\"too large\u{85}\u{7f}\u{202e}\",\r\"retryAfterSeconds\":5}";
+        let safe = terminal_safe_json(body);
+
+        assert!(!safe.chars().any(|ch| is_terminal_control(ch, None)));
+        assert!(safe.contains("\\u0085"), "{safe}");
+        let original: serde_json::Value = serde_json::from_str(body).expect("valid input");
+        let escaped: serde_json::Value = serde_json::from_str(&safe).expect("still valid JSON");
+        assert_eq!(escaped, original);
+    }
+
+    #[test]
+    fn json_without_controls_is_borrowed() {
+        let body = "{\"error\":\"payload_too_large\"}\r\n";
+        assert!(matches!(terminal_safe_json(body), Cow::Borrowed(_)));
+    }
 }
