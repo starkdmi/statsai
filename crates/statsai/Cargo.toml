@@ -39,6 +39,7 @@ statsai-store.workspace = true
 statsai-sync.workspace = true
 statsai-privacy.workspace = true
 anyhow.workspace = true
+base64.workspace = true
 chrono.workspace = true
 clap.workspace = true
 csv.workspace = true

@@ -1,7 +1,10 @@
 use super::*;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use chrono::Utc;
 use getrandom::getrandom;
 use percent_encoding::percent_decode_str;
+use std::io::{BufRead, IsTerminal};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -42,13 +45,15 @@ pub fn login(no_open: bool, headless: bool, device_name: Option<String>) -> Resu
     };
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
     let state = generate_random_string(32)?;
+    let pkce = PkcePair::generate()?;
     let web_base_url = cloudflare_web_url();
     validate_credential_transport_url(&web_base_url, "authentication web app")?;
     let auth_url = format!(
-        "{}/connect-device?redirect_uri={}&state={}",
+        "{}/connect-device?redirect_uri={}&state={}&code_challenge={}&code_challenge_method=S256",
         web_base_url.trim_end_matches('/'),
         percent_encoding::utf8_percent_encode(&redirect_uri, percent_encoding::NON_ALPHANUMERIC),
-        state
+        state,
+        pkce.challenge
     );
 
     if no_open {
@@ -67,7 +72,7 @@ pub fn login(no_open: bool, headless: bool, device_name: Option<String>) -> Resu
         port
     );
     let code = listen_for_callback(&server, &state)?;
-    let credentials = with_device_id_retry(
+    let (credentials, account) = with_device_id_retry(
         &remembered_device_id,
         "Cloudflare device exchange failed: the backend rejected both the remembered and fresh device identifiers.",
         |device_id| {
@@ -75,13 +80,122 @@ pub fn login(no_open: bool, headless: bool, device_name: Option<String>) -> Resu
                 api_base_url.as_str(),
                 &code,
                 &state,
+                &pkce.verifier,
                 device_id,
                 &device_name,
             )
         },
     )?;
+    let stdin = std::io::stdin();
+    let interactive = stdin.is_terminal();
+    if !confirm_linked_account(
+        &account,
+        interactive,
+        &mut stdin.lock(),
+        &mut std::io::stdout(),
+    )? {
+        // The server already made the session; end it rather than leave it
+        // active for an account the person did not mean to link.
+        if let Some(refresh_token) = credentials.cloudflare_refresh_token.as_deref() {
+            if let Err(error) = super::logout::post_device_logout(&api_base_url, refresh_token) {
+                eprintln!(
+                    "Warning: could not end the new session on the server: {error:#}. Revoke it from the Devices page of that account's dashboard."
+                );
+            }
+        }
+        bail!("Login cancelled. Nothing was saved; run statsai auth login again.");
+    }
     save_credentials(credentials)?;
     Ok(())
+}
+
+/// PKCE (RFC 7636, S256) for browser login. The connect-device link carries
+/// only the challenge, and the verifier never leaves this process, so a
+/// process that reads the loopback callback's code cannot redeem it.
+pub(crate) struct PkcePair {
+    pub(crate) verifier: String,
+    pub(crate) challenge: String,
+}
+
+impl PkcePair {
+    pub(crate) fn generate() -> Result<Self> {
+        let mut bytes = [0_u8; 32];
+        getrandom(&mut bytes)
+            .context("failed to obtain cryptographically secure random bytes for PKCE")?;
+        Ok(Self::from_verifier(URL_SAFE_NO_PAD.encode(bytes)))
+    }
+
+    pub(crate) fn from_verifier(verifier: String) -> Self {
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        Self {
+            verifier,
+            challenge,
+        }
+    }
+}
+
+/// The account a browser login linked, as the exchange reports it. Servers
+/// from before this field send neither.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LinkedAccount {
+    pub(crate) email: Option<String>,
+    pub(crate) name: Option<String>,
+}
+
+impl LinkedAccount {
+    pub(crate) fn from_exchange_response(json: &serde_json::Value) -> Self {
+        let field = |key: &str| {
+            json["account"][key]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
+        Self {
+            email: field("email"),
+            name: field("name"),
+        }
+    }
+
+    fn label(&self) -> Option<String> {
+        let email = self.email.as_deref().map(statsai_core::terminal_safe);
+        let name = self.name.as_deref().map(statsai_core::terminal_safe);
+        match (name, email) {
+            (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
+            (None, Some(value)) | (Some(value), None) => Some(value.into_owned()),
+            (None, None) => None,
+        }
+    }
+}
+
+/// Whoever approves the connect-device link links their own account, and on
+/// a shared computer that can be someone other than the person at this
+/// terminal. Shows the account and, at a terminal, asks before keeping it.
+/// Without a terminal to ask at, it shows the account and keeps it.
+pub(crate) fn confirm_linked_account(
+    account: &LinkedAccount,
+    interactive: bool,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> Result<bool> {
+    let Some(label) = account.label() else {
+        return Ok(true);
+    };
+    if !interactive {
+        writeln!(output, "Linked to the StatsAI account {label}.")?;
+        return Ok(true);
+    }
+    write!(
+        output,
+        "Link this computer to the StatsAI account {label}? [y/N] "
+    )?;
+    output.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
 }
 
 pub(crate) fn headless_login(
@@ -174,9 +288,10 @@ pub(crate) fn exchange_cloudflare_device_code(
     api_base_url: &str,
     code: &str,
     state: &str,
+    code_verifier: &str,
     device_id: &str,
     device_name: &str,
-) -> DeviceSessionRequestResult<AuthCredentials> {
+) -> DeviceSessionRequestResult<(AuthCredentials, LinkedAccount)> {
     validate_credential_transport_url(api_base_url, "authentication API")
         .map_err(DeviceSessionRequestError::Fatal)?;
     let url = format!(
@@ -185,14 +300,13 @@ pub(crate) fn exchange_cloudflare_device_code(
     );
     let response = ureq::post(&url)
         .timeout(AUTH_HTTP_TIMEOUT)
-        .send_json(serde_json::json!({
-            "code": code,
-            "state": state,
-            "deviceId": device_id,
-            "deviceName": device_name,
-            "platform": std::env::consts::OS,
-            "collectorVersion": env!("CARGO_PKG_VERSION")
-        }));
+        .send_json(device_exchange_request(
+            code,
+            state,
+            code_verifier,
+            device_id,
+            device_name,
+        ));
     let response = match response {
         Ok(response) => response,
         Err(ureq::Error::Status(code, response)) => {
@@ -210,10 +324,28 @@ pub(crate) fn exchange_cloudflare_device_code(
             )));
         }
     };
-    parse_device_session_response(
-        api_base_url,
-        read_auth_json(response).map_err(DeviceSessionRequestError::Fatal)?,
-    )
+    let json: serde_json::Value =
+        read_auth_json(response).map_err(DeviceSessionRequestError::Fatal)?;
+    let account = LinkedAccount::from_exchange_response(&json);
+    Ok((parse_device_session_response(api_base_url, json)?, account))
+}
+
+pub(crate) fn device_exchange_request(
+    code: &str,
+    state: &str,
+    code_verifier: &str,
+    device_id: &str,
+    device_name: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "code": code,
+        "state": state,
+        "codeVerifier": code_verifier,
+        "deviceId": device_id,
+        "deviceName": device_name,
+        "platform": std::env::consts::OS,
+        "collectorVersion": env!("CARGO_PKG_VERSION")
+    })
 }
 
 pub(crate) fn start_headless_device_login(
