@@ -15,7 +15,10 @@ pub(crate) struct SyncCommand {
         help = "HTTP endpoint for the http sink (defaults to STATSAI_API_URL/api/sync/batches)"
     )]
     pub(crate) endpoint: Option<String>,
-    #[arg(long, help = "Bearer token override for the http sink")]
+    #[arg(
+        long,
+        help = "Bearer token override for the http sink. Prefer STATSAI_SYNC_TOKEN: other local users can see command-line arguments"
+    )]
     pub(crate) auth_token: Option<String>,
     #[arg(
         long,

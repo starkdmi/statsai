@@ -551,9 +551,14 @@ The daemon binds to loopback for local widgets and toolbar integrations.
 stored at `~/.statsai/daemon-token`.
 
 ```sh
-curl -H "Authorization: Bearer $(cat ~/.statsai/daemon-token)" \
+curl -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.statsai/daemon-token)") \
   http://127.0.0.1:8765/accounts
 ```
+
+The header is passed as a file (bash or zsh process substitution) so the token
+stays out of the process list, where other local users can read command lines.
+Pass `--auth-token` to `statsai sync` only when `STATSAI_SYNC_TOKEN` is not an
+option, for the same reason.
 
 `/reports/cache` returns the `statsai report cache --json` report and accepts
 `from`, `to`, `all`, `provider`, `account`, `session`, and `timeline` query
