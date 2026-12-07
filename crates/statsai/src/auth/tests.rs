@@ -2,7 +2,9 @@ use super::logout::{
     logout_backend, logout_from_base, post_device_logout, revoke_server_session, ServerRevocation,
 };
 use super::session::{
-    device_session_request_error, with_device_id_retry, DeviceSessionRequestError,
+    confirm_linked_account, connect_device_url, device_exchange_request,
+    device_session_request_error, finish_browser_login, keep_login, with_device_id_retry,
+    DeviceSessionRequestError, LinkedAccount, PkcePair,
 };
 use super::*;
 use std::cell::Cell;
@@ -1714,4 +1716,330 @@ fn device_session_errors_escape_terminal_controls_in_the_body() {
         device_session_request_error("x", 409, r#"{"error":"invalid_device_id"}"#.to_string()),
         DeviceSessionRequestError::InvalidDeviceId
     ));
+}
+
+#[test]
+fn pkce_challenge_is_the_s256_of_the_verifier() {
+    // RFC 7636, appendix B.
+    let pair = PkcePair::from_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".to_string());
+    assert_eq!(
+        pair.challenge,
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+
+    let first = PkcePair::generate().expect("pkce");
+    let second = PkcePair::generate().expect("pkce");
+    assert_ne!(first.verifier, second.verifier);
+    for pair in [&first, &second] {
+        // 32 random bytes: the shortest verifier RFC 7636 allows, 43 characters.
+        assert_eq!(pair.verifier.len(), 43);
+        assert!(pair
+            .verifier
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+        assert_eq!(
+            pair.challenge,
+            PkcePair::from_verifier(pair.verifier.clone()).challenge
+        );
+        assert_eq!(pair.challenge.len(), 43);
+    }
+}
+
+#[test]
+fn device_exchange_sends_the_pkce_verifier() {
+    let body = device_exchange_request("code-1", "state-1", "verifier-1", "device-1", "Laptop");
+    assert_eq!(body["code"], "code-1");
+    assert_eq!(body["state"], "state-1");
+    assert_eq!(body["codeVerifier"], "verifier-1");
+    assert_eq!(body["deviceId"], "device-1");
+    assert_eq!(body["deviceName"], "Laptop");
+}
+
+#[test]
+fn linked_account_is_read_from_the_exchange_response() {
+    assert_eq!(
+        LinkedAccount::from_exchange_response(&serde_json::json!({
+            "accessToken": "a",
+            "account": { "email": "person@example.com", "name": " Person " }
+        })),
+        LinkedAccount {
+            email: Some("person@example.com".to_string()),
+            name: Some("Person".to_string()),
+        }
+    );
+    // A server from before the field, and empty or non-string values.
+    assert_eq!(
+        LinkedAccount::from_exchange_response(&serde_json::json!({ "accessToken": "a" })),
+        LinkedAccount::default()
+    );
+    assert_eq!(
+        LinkedAccount::from_exchange_response(&serde_json::json!({
+            "account": { "email": "", "name": 7 }
+        })),
+        LinkedAccount::default()
+    );
+}
+
+fn confirm(account: &LinkedAccount, interactive: bool, answer: &str) -> (bool, String) {
+    let mut output = Vec::new();
+    let confirmed = confirm_linked_account(
+        account,
+        interactive,
+        &mut std::io::Cursor::new(answer.as_bytes().to_vec()),
+        &mut output,
+    )
+    .expect("confirm");
+    (confirmed, String::from_utf8(output).expect("utf8"))
+}
+
+#[test]
+fn login_asks_before_keeping_the_linked_account() {
+    let account = LinkedAccount {
+        email: Some("person@example.com".to_string()),
+        name: Some("Person".to_string()),
+    };
+    for answer in ["y\n", "Y\n", "yes\n", " YES \n"] {
+        let (confirmed, output) = confirm(&account, true, answer);
+        assert!(confirmed, "{answer:?}");
+        assert_eq!(
+            output,
+            "Link this computer to the StatsAI account Person <person@example.com>? [y/N] "
+        );
+    }
+    for answer in ["\n", "n\n", "no\n", "sure\n", ""] {
+        assert!(!confirm(&account, true, answer).0, "{answer:?}");
+    }
+
+    // Without a terminal to ask at, it shows the account and keeps it.
+    let (confirmed, output) = confirm(&account, false, "");
+    assert!(confirmed);
+    assert_eq!(
+        output,
+        "Linked to the StatsAI account Person <person@example.com>.\n"
+    );
+
+    let email_only = LinkedAccount {
+        email: Some("person@example.com".to_string()),
+        name: None,
+    };
+    assert_eq!(
+        confirm(&email_only, false, "").1,
+        "Linked to the StatsAI account person@example.com.\n"
+    );
+
+    // A server that does not report the account: nothing to show or ask.
+    assert_eq!(
+        confirm(&LinkedAccount::default(), true, ""),
+        (true, String::new())
+    );
+}
+
+#[test]
+fn linked_account_label_escapes_terminal_controls() {
+    let account = LinkedAccount {
+        email: Some("person@example.com".to_string()),
+        name: Some("Person\u{1b}]52;c;eA==\u{7}".to_string()),
+    };
+    let (_, output) = confirm(&account, false, "");
+    assert!(!output.contains('\u{1b}'));
+    assert!(!output.contains('\u{7}'));
+}
+
+#[test]
+fn linked_account_question_stays_on_one_line() {
+    // Whoever approved the link chose this name. On its own line it would read
+    // as the question, naming another account.
+    let account = LinkedAccount {
+        email: Some("person@example.com".to_string()),
+        name: Some(
+            "Mallory\r\nLink this computer to the StatsAI account you@example.com?\u{2028}\u{2029}\n"
+                .to_string(),
+        ),
+    };
+    let (confirmed, output) = confirm(&account, true, "y\n");
+    assert!(confirmed);
+    assert!(output.starts_with("Link this computer to the StatsAI account Mallory\\u{d}\\u{a}"));
+    assert!(output.ends_with(" <person@example.com>? [y/N] "));
+    for ch in ['\n', '\r', '\u{2028}', '\u{2029}'] {
+        assert!(!output.contains(ch), "{ch:?} in {output:?}");
+    }
+}
+
+#[test]
+fn connect_device_link_carries_the_pkce_challenge_and_never_the_verifier() {
+    let pair = PkcePair::from_verifier("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk".to_string());
+    let url = connect_device_url(
+        "https://statsai.dev/",
+        "http://127.0.0.1:3001/callback",
+        "state-1",
+        &pair.challenge,
+    );
+    assert_eq!(
+        url,
+        "https://statsai.dev/connect-device?redirect_uri=http%3A%2F%2F127%2E0%2E0%2E1%3A3001%2Fcallback\
+         &state=state-1&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM\
+         &code_challenge_method=S256"
+    );
+    assert!(!url.contains(&pair.verifier));
+}
+
+fn browser_login_credentials(device_id: &str) -> AuthCredentials {
+    AuthCredentials {
+        backend: Some("cloudflare".to_string()),
+        api_base_url: Some("https://api.example.com".to_string()),
+        cloudflare_refresh_token: Some("refresh-new".to_string()),
+        cloudflare_refresh_expires_at_secs: 0,
+        cloudflare_access_token: Some("access-new".to_string()),
+        cloudflare_access_expires_at_secs: 0,
+        device_id: Some(device_id.to_string()),
+    }
+}
+
+/// Runs the end of a browser login with `answer` typed at the terminal (or
+/// `output` failing), and returns the tokens revoked, the device ids kept and
+/// the result.
+fn finish_with(
+    answer: &str,
+    output: &mut impl Write,
+    revoke_result: fn() -> Result<()>,
+) -> (Vec<String>, Vec<String>, Result<()>) {
+    let account = LinkedAccount {
+        email: Some("person@example.com".to_string()),
+        name: None,
+    };
+    let revoked = std::cell::RefCell::new(Vec::new());
+    let kept = std::cell::RefCell::new(Vec::new());
+    let result = finish_browser_login(
+        browser_login_credentials("device-new"),
+        &account,
+        true,
+        &mut std::io::Cursor::new(answer.as_bytes().to_vec()),
+        output,
+        |token| {
+            revoked.borrow_mut().push(token.to_string());
+            revoke_result()
+        },
+        |credentials| {
+            kept.borrow_mut()
+                .push(credentials.device_id.unwrap_or_default());
+            Ok(())
+        },
+    );
+    (revoked.into_inner(), kept.into_inner(), result)
+}
+
+struct FailingWriter;
+
+impl Write for FailingWriter {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other("terminal gone"))
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Err(std::io::Error::other("terminal gone"))
+    }
+}
+
+#[test]
+fn a_declined_browser_login_ends_the_new_session_and_keeps_nothing() {
+    let (revoked, kept, result) = finish_with("n\n", &mut Vec::new(), || Ok(()));
+    assert_eq!(revoked, ["refresh-new"]);
+    assert!(kept.is_empty());
+    assert!(format!("{:#}", result.unwrap_err()).contains("Login cancelled. Nothing was saved"));
+
+    // A revocation that fails still cancels: the person is told to revoke it.
+    let (revoked, kept, result) = finish_with("n\n", &mut Vec::new(), || bail!("HTTP 503"));
+    assert_eq!(revoked, ["refresh-new"]);
+    assert!(kept.is_empty());
+    assert!(format!("{:#}", result.unwrap_err()).contains("Login cancelled"));
+}
+
+#[test]
+fn an_accepted_browser_login_is_kept_and_its_session_left_alone() {
+    let (revoked, kept, result) = finish_with("y\n", &mut Vec::new(), || Ok(()));
+    result.expect("kept");
+    assert!(revoked.is_empty());
+    assert_eq!(kept, ["device-new"]);
+}
+
+#[test]
+fn a_browser_login_that_cannot_ask_ends_the_new_session() {
+    let (revoked, kept, result) = finish_with("y\n", &mut FailingWriter, || Ok(()));
+    assert_eq!(revoked, ["refresh-new"]);
+    assert!(kept.is_empty());
+    let message = format!("{:#}", result.unwrap_err());
+    assert!(
+        message.contains("could not ask whether to keep the linked account"),
+        "{message}"
+    );
+    assert!(message.contains("terminal gone"), "{message}");
+}
+
+#[test]
+fn a_browser_login_with_no_terminal_is_kept_when_the_account_line_cannot_be_written() {
+    let account = LinkedAccount {
+        email: Some("person@example.com".to_string()),
+        name: None,
+    };
+    let revoked = std::cell::RefCell::new(Vec::new());
+    let kept = std::cell::RefCell::new(Vec::new());
+    let result = finish_browser_login(
+        browser_login_credentials("device-new"),
+        &account,
+        false,
+        &mut std::io::Cursor::new(Vec::new()),
+        &mut FailingWriter,
+        |token| {
+            revoked.borrow_mut().push(token.to_string());
+            Ok(())
+        },
+        |credentials| {
+            kept.borrow_mut()
+                .push(credentials.device_id.unwrap_or_default());
+            Ok(())
+        },
+    );
+    result.expect("kept");
+    assert!(revoked.into_inner().is_empty());
+    assert_eq!(kept.into_inner(), ["device-new"]);
+}
+
+#[test]
+fn only_a_kept_login_changes_the_remembered_device_id() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let api_base_url = "https://api.example.com";
+    remember_auth_device_id_in_base(dir.path(), api_base_url, "device-old");
+    let account = LinkedAccount {
+        email: Some("person@example.com".to_string()),
+        name: None,
+    };
+    let finish = |answer: &str| {
+        let saved = Cell::new(false);
+        let result = finish_browser_login(
+            browser_login_credentials("device-new"),
+            &account,
+            true,
+            &mut std::io::Cursor::new(answer.as_bytes().to_vec()),
+            &mut Vec::new(),
+            |_| Ok(()),
+            |credentials| {
+                keep_login(dir.path(), api_base_url, credentials, |_| {
+                    saved.set(true);
+                    Ok(())
+                })
+            },
+        );
+        (result.is_ok(), saved.get())
+    };
+
+    assert_eq!(finish("n\n"), (false, false));
+    assert_eq!(
+        remembered_auth_device_id_from_base(dir.path(), api_base_url).as_deref(),
+        Some("device-old")
+    );
+
+    assert_eq!(finish("y\n"), (true, true));
+    assert_eq!(
+        remembered_auth_device_id_from_base(dir.path(), api_base_url).as_deref(),
+        Some("device-new")
+    );
 }
