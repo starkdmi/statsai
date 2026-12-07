@@ -516,6 +516,109 @@ fn codex_record_outside_a_turn_links_its_paired_quota_sample() {
     );
 }
 
+/// A `token_usage_record` as Codex 0.174.0 writes it: the model selected for
+/// that sampling request sits beside the response's own usage and the running
+/// turn and thread totals. The values are invented.
+fn usage_record_with_model_line(
+    timestamp: &str,
+    response_id: &str,
+    model: Option<&str>,
+    usage: &Value,
+) -> String {
+    let model_field = model
+        .map(|model| format!(r#""model":"{model}","#))
+        .unwrap_or_default();
+    format!(
+        r#"{{"timestamp":"{timestamp}","type":"token_usage_record","payload":{{"thread_id":"00000000-0000-7000-8000-0000000000b1","turn_id":"00000000-0000-7000-8000-0000000000b2","session_id":"00000000-0000-7000-8000-0000000000b1","root_turn_id":"00000000-0000-7000-8000-0000000000b2","response_id":"{response_id}",{model_field}"usage":{usage},"turn_token_usage":{usage},"thread_token_usage":{usage}}}}}"#
+    )
+}
+
+#[test]
+fn codex_usage_record_model_replaces_the_turn_context_model() {
+    // Codex 0.174.0 names the model on each record. The turn started on gpt-5
+    // and this response ran on gpt-5-mini, so the event is that model's, and
+    // the record's turn and thread totals are not added on top of its usage.
+    let usage = serde_json::json!({
+        "input_tokens": 1000,
+        "cached_input_tokens": 400,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 60,
+        "reasoning_output_tokens": 10,
+        "total_tokens": 1060
+    });
+    let (started, completed) = turn_bounds("2026-09-01T10:00:00Z", "2026-09-01T10:00:09Z");
+    let lines = vec![
+        started,
+        r#"{"timestamp":"2026-09-01T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5"}}"#
+            .to_string(),
+        usage_record_with_model_line("2026-09-01T10:00:05Z", "resp-a", Some("gpt-5-mini"), &usage),
+        token_count_line(
+            "2026-09-01T10:00:06Z",
+            "codex",
+            Some(usage.clone()),
+            usage.clone(),
+        ),
+        completed,
+    ];
+
+    let (scan, _, _) = scan_session_lines(&lines);
+
+    assert_eq!(scan.events.len(), 1);
+    let event = &scan.events[0];
+    assert_eq!(
+        event
+            .model
+            .as_ref()
+            .and_then(|model| model.provider_model_id.as_deref()),
+        Some("gpt-5-mini")
+    );
+    assert_eq!(event.usage.input_tokens, Some(600));
+    assert_eq!(event.usage.cache_read_tokens, Some(400));
+    assert_eq!(event.usage.output_tokens, Some(50));
+    assert_eq!(event.usage.reasoning_tokens, Some(10));
+    assert_eq!(event.usage.computed_total(), 1060);
+    assert_eq!(event.usage.requests, Some(1));
+}
+
+#[test]
+fn codex_usage_record_without_a_model_keeps_the_turn_context_model() {
+    // Records written before 0.174.0 carry no model, and the field is skipped
+    // when Codex does not know it. The turn's own model still applies. The
+    // turn names gpt-5-codex rather than gpt-5, the parser's fallback when no
+    // model is known, so the test fails if the turn's model is lost.
+    let usage = serde_json::json!({
+        "input_tokens": 1000,
+        "output_tokens": 60,
+        "total_tokens": 1060
+    });
+    let (started, completed) = turn_bounds("2026-09-01T10:00:00Z", "2026-09-01T10:00:09Z");
+    let lines = vec![
+        started,
+        r#"{"timestamp":"2026-09-01T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5-codex"}}"#
+            .to_string(),
+        usage_record_with_model_line("2026-09-01T10:00:05Z", "resp-a", None, &usage),
+        token_count_line(
+            "2026-09-01T10:00:06Z",
+            "codex",
+            Some(usage.clone()),
+            usage.clone(),
+        ),
+        completed,
+    ];
+
+    let (scan, _, _) = scan_session_lines(&lines);
+
+    assert_eq!(scan.events.len(), 1);
+    assert_eq!(
+        scan.events[0]
+            .model
+            .as_ref()
+            .and_then(|model| model.provider_model_id.as_deref()),
+        Some("gpt-5-codex")
+    );
+    assert_eq!(scan.events[0].usage.computed_total(), 1060);
+}
+
 #[test]
 fn codex_counter_reset_without_last_usage_counts_the_new_total() {
     let earlier =
