@@ -583,7 +583,9 @@ fn codex_usage_record_model_replaces_the_turn_context_model() {
 #[test]
 fn codex_usage_record_without_a_model_keeps_the_turn_context_model() {
     // Records written before 0.174.0 carry no model, and the field is skipped
-    // when Codex does not know it. The turn's own model still applies.
+    // when Codex does not know it. The turn's own model still applies. The
+    // turn names gpt-5-codex rather than gpt-5, the parser's fallback when no
+    // model is known, so the test fails if the turn's model is lost.
     let usage = serde_json::json!({
         "input_tokens": 1000,
         "output_tokens": 60,
@@ -592,7 +594,7 @@ fn codex_usage_record_without_a_model_keeps_the_turn_context_model() {
     let (started, completed) = turn_bounds("2026-09-01T10:00:00Z", "2026-09-01T10:00:09Z");
     let lines = vec![
         started,
-        r#"{"timestamp":"2026-09-01T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5"}}"#
+        r#"{"timestamp":"2026-09-01T10:00:00Z","type":"turn_context","payload":{"model":"gpt-5-codex"}}"#
             .to_string(),
         usage_record_with_model_line("2026-09-01T10:00:05Z", "resp-a", None, &usage),
         token_count_line(
@@ -612,7 +614,7 @@ fn codex_usage_record_without_a_model_keeps_the_turn_context_model() {
             .model
             .as_ref()
             .and_then(|model| model.provider_model_id.as_deref()),
-        Some("gpt-5")
+        Some("gpt-5-codex")
     );
     assert_eq!(scan.events[0].usage.computed_total(), 1060);
 }
