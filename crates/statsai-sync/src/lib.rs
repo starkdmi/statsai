@@ -241,14 +241,14 @@ fn validate_sync_ack(batch: &SyncBatch, ack: &SyncAck) -> Result<()> {
             "sync ack schema mismatch: batch {} requires {}, got {}",
             batch.schema_version,
             expected_ack_schema,
-            ack.schema_version
+            statsai_core::terminal_safe(&ack.schema_version)
         );
     }
     if ack.batch_id != batch.batch_id {
         bail!(
             "sync ack batch_id mismatch: expected {}, got {}",
             batch.batch_id,
-            ack.batch_id
+            statsai_core::terminal_safe(&ack.batch_id)
         );
     }
     if !ack.rejected.is_empty() {
@@ -256,9 +256,9 @@ fn validate_sync_ack(batch: &SyncBatch, ack: &SyncAck) -> Result<()> {
         bail!(
             "sync ack rejected {} record(s); first rejection kind={} id={} reason={}",
             ack.rejected.len(),
-            rejected.kind,
-            rejected.id.as_deref().unwrap_or("unknown"),
-            rejected.reason
+            statsai_core::terminal_safe(&rejected.kind),
+            statsai_core::terminal_safe(rejected.id.as_deref().unwrap_or("unknown")),
+            statsai_core::terminal_safe(&rejected.reason)
         );
     }
 
@@ -833,6 +833,42 @@ mod tests {
         batch.schema_version = SYNC_BATCH_V6_SCHEMA_VERSION.to_string();
         ack.schema_version = SYNC_ACK_V6_SCHEMA_VERSION.to_string();
         validate_sync_ack(&batch, &ack).expect("matching v6 schemas");
+    }
+
+    #[test]
+    fn sync_ack_errors_escape_terminal_controls_from_the_endpoint() {
+        let batch = empty_batch();
+        let mut ack: SyncAck =
+            serde_json::from_str(&test_ack_json("batch_1", 0, 0, Vec::new())).expect("ack");
+
+        ack.schema_version = "sync_ack.v9\u{1b}[2J".to_string();
+        let error = validate_sync_ack(&batch, &ack).expect_err("wrong schema");
+        assert!(
+            error.to_string().ends_with("got sync_ack.v9\\u{1b}[2J"),
+            "{error}"
+        );
+
+        ack.schema_version = SYNC_ACK_SCHEMA_VERSION.to_string();
+        ack.batch_id = "other\u{9b}31m".to_string();
+        let error = validate_sync_ack(&batch, &ack).expect_err("wrong batch");
+        assert!(
+            error.to_string().ends_with("got other\\u{9b}31m"),
+            "{error}"
+        );
+
+        ack.batch_id = "batch_1".to_string();
+        ack.rejected = vec![statsai_core::SyncRejectedRecord {
+            kind: "events\u{202e}".to_string(),
+            id: Some("id\r".to_string()),
+            reason: "bad\u{1b}]8;;x\u{7}".to_string(),
+        }];
+        let error = validate_sync_ack(&batch, &ack).expect_err("rejected record");
+        let message = error.to_string();
+        assert!(
+            message.ends_with("kind=events\\u{202e} id=id\\u{d} reason=bad\\u{1b}]8;;x\\u{7}"),
+            "{message}"
+        );
+        assert!(!message.chars().any(char::is_control), "{message}");
     }
 
     #[test]
