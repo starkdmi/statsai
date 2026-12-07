@@ -150,8 +150,8 @@ statsai sync --sink http --since-last
 ```
 
 Normal login opens [statsai.dev](https://statsai.dev) to approve the device.
-Once approved, the CLI shows the account it was linked to and asks before it
-saves the login. For a remote or headless machine:
+Once approved, the CLI shows the account it was linked to and, at a terminal,
+asks before it saves the login. For a remote or headless machine:
 
 ```sh
 statsai auth login --headless --device-name "Build server"

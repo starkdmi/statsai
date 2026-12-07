@@ -4,7 +4,8 @@ use base64::Engine as _;
 use chrono::Utc;
 use getrandom::getrandom;
 use percent_encoding::percent_decode_str;
-use std::io::{BufRead, IsTerminal};
+use std::io::BufRead;
+use std::path::Path;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -48,13 +49,7 @@ pub fn login(no_open: bool, headless: bool, device_name: Option<String>) -> Resu
     let pkce = PkcePair::generate()?;
     let web_base_url = cloudflare_web_url();
     validate_credential_transport_url(&web_base_url, "authentication web app")?;
-    let auth_url = format!(
-        "{}/connect-device?redirect_uri={}&state={}&code_challenge={}&code_challenge_method=S256",
-        web_base_url.trim_end_matches('/'),
-        percent_encoding::utf8_percent_encode(&redirect_uri, percent_encoding::NON_ALPHANUMERIC),
-        state,
-        pkce.challenge
-    );
+    let auth_url = connect_device_url(&web_base_url, &redirect_uri, &state, &pkce.challenge);
 
     if no_open {
         println!("Open this link in your browser to connect this device:");
@@ -86,27 +81,120 @@ pub fn login(no_open: bool, headless: bool, device_name: Option<String>) -> Resu
             )
         },
     )?;
-    let stdin = std::io::stdin();
-    let interactive = stdin.is_terminal();
-    if !confirm_linked_account(
-        &account,
-        interactive,
-        &mut stdin.lock(),
-        &mut std::io::stdout(),
-    )? {
-        // The server already made the session; end it rather than leave it
-        // active for an account the person did not mean to link.
-        if let Some(refresh_token) = credentials.cloudflare_refresh_token.as_deref() {
-            if let Err(error) = super::logout::post_device_logout(&api_base_url, refresh_token) {
-                eprintln!(
-                    "Warning: could not end the new session on the server: {error:#}. Revoke it from the Devices page of that account's dashboard."
-                );
-            }
-        }
-        bail!("Login cancelled. Nothing was saved; run statsai auth login again.");
+    let revoke =
+        |refresh_token: &str| super::logout::post_device_logout(&api_base_url, refresh_token);
+    let keep = |credentials| {
+        keep_login(
+            &auth_base_dir(),
+            &api_base_url,
+            credentials,
+            save_credentials,
+        )
+    };
+    match controlling_terminal() {
+        Some((mut input, mut output)) => finish_browser_login(
+            credentials,
+            &account,
+            true,
+            &mut input,
+            &mut output,
+            revoke,
+            keep,
+        ),
+        None => finish_browser_login(
+            credentials,
+            &account,
+            false,
+            &mut std::io::empty(),
+            &mut std::io::stdout(),
+            revoke,
+            keep,
+        ),
     }
-    save_credentials(credentials)?;
-    Ok(())
+}
+
+/// The link `statsai auth login` opens. It carries the PKCE challenge, never
+/// the verifier.
+pub(crate) fn connect_device_url(
+    web_base_url: &str,
+    redirect_uri: &str,
+    state: &str,
+    code_challenge: &str,
+) -> String {
+    format!(
+        "{}/connect-device?redirect_uri={}&state={}&code_challenge={}&code_challenge_method=S256",
+        web_base_url.trim_end_matches('/'),
+        percent_encoding::utf8_percent_encode(redirect_uri, percent_encoding::NON_ALPHANUMERIC),
+        state,
+        code_challenge
+    )
+}
+
+/// The terminal this process runs in, to ask on even when stdin or stdout is
+/// redirected. None without one, as in a script run by a service or in CI.
+fn controlling_terminal() -> Option<(std::io::BufReader<std::fs::File>, std::fs::File)> {
+    #[cfg(unix)]
+    let (input, output) = ("/dev/tty", "/dev/tty");
+    #[cfg(windows)]
+    let (input, output) = ("CONIN$", "CONOUT$");
+    #[cfg(not(any(unix, windows)))]
+    return None;
+    #[cfg(any(unix, windows))]
+    {
+        let reader = std::fs::File::open(input).ok()?;
+        let writer = std::fs::OpenOptions::new().write(true).open(output).ok()?;
+        Some((std::io::BufReader::new(reader), writer))
+    }
+}
+
+/// What a browser login does once the exchange has made its session: shows
+/// the account it linked and, when `interactive`, asks before keeping it.
+/// Kept, `keep` saves it. Declined, or when the question cannot be asked or
+/// answered, `revoke` ends the new session on the server and nothing is kept.
+pub(crate) fn finish_browser_login(
+    credentials: AuthCredentials,
+    account: &LinkedAccount,
+    interactive: bool,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    revoke: impl FnOnce(&str) -> Result<()>,
+    keep: impl FnOnce(AuthCredentials) -> Result<()>,
+) -> Result<()> {
+    let failure = match confirm_linked_account(account, interactive, input, output) {
+        Ok(true) => return keep(credentials),
+        Ok(false) => None,
+        Err(error) => Some(error),
+    };
+    // The server already made the session; end it rather than leave it
+    // active for an account the person did not mean to link.
+    if let Some(refresh_token) = credentials.cloudflare_refresh_token.as_deref() {
+        if let Err(error) = revoke(refresh_token) {
+            eprintln!(
+                "Warning: could not end the new session on the server: {error:#}. Revoke it from the Devices page of that account's dashboard."
+            );
+        }
+    }
+    let cancelled = "Login cancelled. Nothing was saved; run statsai auth login again.";
+    match failure {
+        None => bail!("{cancelled}"),
+        Some(error) => Err(error.context(format!(
+            "could not ask whether to keep the linked account. {cancelled}"
+        ))),
+    }
+}
+
+/// Keeps a login: remembers its device id for the next login, then saves it.
+/// Only a login that is kept changes local state.
+pub(crate) fn keep_login(
+    base: &Path,
+    api_base_url: &str,
+    credentials: AuthCredentials,
+    save: impl FnOnce(AuthCredentials) -> Result<()>,
+) -> Result<()> {
+    if let Some(device_id) = credentials.device_id.as_deref() {
+        remember_auth_device_id_in_base(base, api_base_url, device_id);
+    }
+    save(credentials)
 }
 
 /// PKCE (RFC 7636, S256) for browser login. The connect-device link carries
@@ -158,14 +246,29 @@ impl LinkedAccount {
     }
 
     fn label(&self) -> Option<String> {
-        let email = self.email.as_deref().map(statsai_core::terminal_safe);
-        let name = self.name.as_deref().map(statsai_core::terminal_safe);
+        let email = self.email.as_deref().map(single_line);
+        let name = self.name.as_deref().map(single_line);
         match (name, email) {
             (Some(name), Some(email)) => Some(format!("{name} <{email}>")),
-            (None, Some(value)) | (Some(value), None) => Some(value.into_owned()),
+            (None, Some(value)) | (Some(value), None) => Some(value),
             (None, None) => None,
         }
     }
+}
+
+/// [`statsai_core::terminal_safe`], with line breaks escaped too, so that a
+/// name cannot start a line of its own and make the question read as if it
+/// named another account.
+fn single_line(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+            out.extend(ch.escape_unicode());
+        } else {
+            out.push(ch);
+        }
+    }
+    statsai_core::terminal_safe(&out).into_owned()
 }
 
 /// Whoever approves the connect-device link links their own account, and on
@@ -219,8 +322,12 @@ pub(crate) fn headless_login(
             poll_headless_device_login(api_base_url, &start)
         },
     )?;
-    save_credentials(credentials)?;
-    Ok(())
+    keep_login(
+        &auth_base_dir(),
+        api_base_url,
+        credentials,
+        save_credentials,
+    )
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -481,8 +588,8 @@ pub(crate) fn parse_device_session_response(
         .map_err(DeviceSessionRequestError::Fatal)?
         .to_string();
 
-    remember_auth_device_id(api_base_url, &device_id);
-
+    // The device id is remembered when the login is kept (`keep_login`), not
+    // here: a browser login can still be declined.
     Ok(AuthCredentials {
         backend: Some("cloudflare".to_string()),
         api_base_url: Some(api_base_url.to_string()),
