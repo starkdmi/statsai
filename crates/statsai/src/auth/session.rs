@@ -274,7 +274,8 @@ fn single_line(value: &str) -> String {
 /// Whoever approves the connect-device link links their own account, and on
 /// a shared computer that can be someone other than the person at this
 /// terminal. Shows the account and, at a terminal, asks before keeping it.
-/// Without a terminal to ask at, it shows the account and keeps it.
+/// Without a terminal to ask at, it shows the account and keeps it, even when
+/// that line cannot be written: there is no question to fail.
 pub(crate) fn confirm_linked_account(
     account: &LinkedAccount,
     interactive: bool,
@@ -285,7 +286,11 @@ pub(crate) fn confirm_linked_account(
         return Ok(true);
     };
     if !interactive {
-        writeln!(output, "Linked to the StatsAI account {label}.")?;
+        if let Err(error) = writeln!(output, "Linked to the StatsAI account {label}.") {
+            eprintln!(
+                "Warning: could not write to standard output ({error}). Linked to the StatsAI account {label}."
+            );
+        }
         return Ok(true);
     }
     write!(

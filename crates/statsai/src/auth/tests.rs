@@ -1975,6 +1975,35 @@ fn a_browser_login_that_cannot_ask_ends_the_new_session() {
 }
 
 #[test]
+fn a_browser_login_with_no_terminal_is_kept_when_the_account_line_cannot_be_written() {
+    let account = LinkedAccount {
+        email: Some("person@example.com".to_string()),
+        name: None,
+    };
+    let revoked = std::cell::RefCell::new(Vec::new());
+    let kept = std::cell::RefCell::new(Vec::new());
+    let result = finish_browser_login(
+        browser_login_credentials("device-new"),
+        &account,
+        false,
+        &mut std::io::Cursor::new(Vec::new()),
+        &mut FailingWriter,
+        |token| {
+            revoked.borrow_mut().push(token.to_string());
+            Ok(())
+        },
+        |credentials| {
+            kept.borrow_mut()
+                .push(credentials.device_id.unwrap_or_default());
+            Ok(())
+        },
+    );
+    result.expect("kept");
+    assert!(revoked.into_inner().is_empty());
+    assert_eq!(kept.into_inner(), ["device-new"]);
+}
+
+#[test]
 fn only_a_kept_login_changes_the_remembered_device_id() {
     let dir = tempfile::tempdir().expect("tempdir");
     let api_base_url = "https://api.example.com";
