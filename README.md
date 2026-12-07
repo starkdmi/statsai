@@ -532,9 +532,9 @@ statsai schema cache-report
 
 HTTP sync to the configured API (the default, or `STATSAI_API_URL`) uses the
 stored device session unless `--auth-token` or `STATSAI_SYNC_TOKEN` is
-provided. The stored session is never sent to any other `--endpoint`; pass
-`--auth-token` or set `STATSAI_SYNC_TOKEN` for those. Access tokens are
-refreshed automatically.
+provided. The stored session is never sent to any other `--endpoint`; set
+`STATSAI_SYNC_TOKEN` for those. Prefer it to `--auth-token`: other local users
+can see command-line arguments. Access tokens are refreshed automatically.
 `statsai auth logout` revokes this device's session on the server before
 clearing local credentials; if the server cannot be reached it still logs out
 locally, and the session expires within 30 days or can be revoked from the
@@ -551,9 +551,12 @@ The daemon binds to loopback for local widgets and toolbar integrations.
 stored at `~/.statsai/daemon-token`.
 
 ```sh
-curl -H "Authorization: Bearer $(cat ~/.statsai/daemon-token)" \
+curl -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.statsai/daemon-token)") \
   http://127.0.0.1:8765/accounts
 ```
+
+The header is passed as a file (bash or zsh process substitution) so the token
+stays out of the process list, where other local users can read command lines.
 
 `/reports/cache` returns the `statsai report cache --json` report and accepts
 `from`, `to`, `all`, `provider`, `account`, `session`, and `timeline` query

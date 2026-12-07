@@ -1113,7 +1113,7 @@ Options:
       --device-id <DEVICE_ID>    Device identifier for multi-device sync
       --output <OUTPUT>          Output path for file sink
       --endpoint <ENDPOINT>      HTTP endpoint for the http sink (defaults to STATSAI_API_URL/api/sync/batches)
-      --auth-token <AUTH_TOKEN>  Bearer token override for the http sink
+      --auth-token <AUTH_TOKEN>  Bearer token override for the http sink. Prefer STATSAI_SYNC_TOKEN: other local users can see command-line arguments
       --rebuild-rollups          Rebuild local daily rollups from events and force all rollups dirty before sync
       --full                     Force a full HTTP rollup sync even when this target was synced before
       --since-last               Send only records after this sink target's last successful sync
