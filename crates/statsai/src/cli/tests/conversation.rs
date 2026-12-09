@@ -301,6 +301,23 @@ fn markdown_export_escapes_controls_only_for_a_terminal() {
     );
     external.text = None;
     external.external_uri = Some("file:///tmp/a\u{1b}[2Jb.png".to_string());
+    let image = statsai_core::ArchiveContentPart::binary_bytes(
+        statsai_core::archive_content_id(&item_id, 2),
+        2,
+        ArchiveContentKind::Image,
+        Some("image/png\u{1b}[2J".to_string()),
+        Some("pic\u{1b}[2J\u{202e}.png".to_string()),
+        b"x",
+    );
+    let file = statsai_core::ArchiveContentPart::binary_bytes(
+        statsai_core::archive_content_id(&item_id, 3),
+        3,
+        ArchiveContentKind::File,
+        Some("text/plain\u{1b}[2J".to_string()),
+        Some("notes.txt".to_string()),
+        b"x",
+    );
+    let file_hash = file.content_hash.clone();
     let conversation = ArchiveConversation {
         schema_version: statsai_core::ARCHIVE_CONVERSATION_SCHEMA_VERSION.to_string(),
         conversation_id: "conv_controls".to_string(),
@@ -338,6 +355,8 @@ fn markdown_export_escapes_controls_only_for_a_terminal() {
                     "line one\n\u{1b}[2Jline\ttwo\u{9b}".to_string(),
                 ),
                 external,
+                image,
+                file,
             ],
         }],
     };
@@ -351,26 +370,34 @@ fn markdown_export_escapes_controls_only_for_a_terminal() {
     for control in ['\u{1b}', '\u{9b}', '\u{202e}'] {
         assert!(!terminal.contains(control), "{terminal:?}");
     }
-    assert!(
-        terminal.contains("line one\n\\u{1b}[2Jline\ttwo"),
-        "{terminal:?}"
-    );
-    assert!(
-        terminal.contains("(file:///tmp/a\\u{1b}[2Jb.png)"),
-        "{terminal:?}"
+    assert_eq!(
+        terminal,
+        format!(
+            "# Title \\u{{1b}}[2J\\u{{202e}}\n\n\
+             - Provider: `archive_test`\n\
+             - Conversation: `conv_controls`\n\
+             - Completeness: `Complete`\n\n\
+             ## Message\n\n\
+             line one\n\\u{{1b}}[2Jline\ttwo\\u{{9b}}\n\n\
+             [Unavailable external artifact](file:///tmp/a\\u{{1b}}[2Jb.png)\n\n\
+             ![pic\\u{{1b}}[2J\\u{{202e}}.png](data:image/png\\u{{1b}}[2J;base64,eA==)\n\n\
+             [Embedded text/plain\\u{{1b}}[2J: 1 bytes, sha256 `{file_hash}`]\n\n"
+        )
     );
 
-    let piped = render(false);
-    assert!(
-        piped.starts_with("# Title \u{1b}[2J\u{202e}\n\n"),
-        "{piped:?}"
-    );
-    assert!(
-        piped.contains("line one\n\u{1b}[2Jline\ttwo\u{9b}\n\n"),
-        "{piped:?}"
-    );
-    assert!(
-        piped.contains("[Unavailable external artifact](file:///tmp/a\u{1b}[2Jb.png)"),
-        "{piped:?}"
+    // Not a terminal: the output is what export wrote before escaping existed.
+    assert_eq!(
+        render(false),
+        format!(
+            "# Title \u{1b}[2J\u{202e}\n\n\
+             - Provider: `archive_test`\n\
+             - Conversation: `conv_controls`\n\
+             - Completeness: `Complete`\n\n\
+             ## Message\n\n\
+             line one\n\u{1b}[2Jline\ttwo\u{9b}\n\n\
+             [Unavailable external artifact](file:///tmp/a\u{1b}[2Jb.png)\n\n\
+             ![pic\u{1b}[2J\u{202e}.png](data:image/png\u{1b}[2J;base64,eA==)\n\n\
+             [Embedded text/plain\u{1b}[2J: 1 bytes, sha256 `{file_hash}`]\n\n"
+        )
     );
 }
