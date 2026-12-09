@@ -289,3 +289,88 @@ fn search_preview_is_escaped_before_it_is_truncated() {
         "a\\u{1b}[2J b"
     );
 }
+
+#[test]
+fn markdown_export_escapes_controls_only_for_a_terminal() {
+    let item_id = "item_controls".to_string();
+    let mut external = statsai_core::ArchiveContentPart::text(
+        statsai_core::archive_content_id(&item_id, 1),
+        1,
+        ArchiveContentKind::File,
+        String::new(),
+    );
+    external.text = None;
+    external.external_uri = Some("file:///tmp/a\u{1b}[2Jb.png".to_string());
+    let conversation = ArchiveConversation {
+        schema_version: statsai_core::ARCHIVE_CONVERSATION_SCHEMA_VERSION.to_string(),
+        conversation_id: "conv_controls".to_string(),
+        provider: "archive_test".to_string(),
+        source_id: statsai_core::SourceId("controls".to_string()),
+        native_conversation_id: "controls".to_string(),
+        title: Some("Title \u{1b}[2J\u{202e}".to_string()),
+        project: None,
+        started_at: None,
+        updated_at: None,
+        completeness: statsai_core::ArchiveCompleteness::Complete,
+        missing_content_count: 0,
+        missing_content_scope_id: None,
+        discarded_source_record_ids: Vec::new(),
+        superseded_conversation_ids: Vec::new(),
+        items: vec![statsai_core::ArchiveItem {
+            item_id: item_id.clone(),
+            native_item_id: None,
+            source_record_id: None,
+            ordinal: 0,
+            kind: statsai_core::ArchiveItemKind::Message,
+            role: None,
+            created_at: None,
+            model: None,
+            tool_name: None,
+            tool_call_id: None,
+            status: None,
+            usage: None,
+            parts_authoritative: true,
+            parts: vec![
+                statsai_core::ArchiveContentPart::text(
+                    statsai_core::archive_content_id(&item_id, 0),
+                    0,
+                    ArchiveContentKind::Text,
+                    "line one\n\u{1b}[2Jline\ttwo\u{9b}".to_string(),
+                ),
+                external,
+            ],
+        }],
+    };
+    let render = |escape_controls| {
+        let mut out = Vec::new();
+        write_archive_markdown(&mut out, &conversation, escape_controls).expect("render");
+        String::from_utf8(out).expect("utf-8")
+    };
+
+    let terminal = render(true);
+    for control in ['\u{1b}', '\u{9b}', '\u{202e}'] {
+        assert!(!terminal.contains(control), "{terminal:?}");
+    }
+    assert!(
+        terminal.contains("line one\n\\u{1b}[2Jline\ttwo"),
+        "{terminal:?}"
+    );
+    assert!(
+        terminal.contains("(file:///tmp/a\\u{1b}[2Jb.png)"),
+        "{terminal:?}"
+    );
+
+    let piped = render(false);
+    assert!(
+        piped.starts_with("# Title \u{1b}[2J\u{202e}\n\n"),
+        "{piped:?}"
+    );
+    assert!(
+        piped.contains("line one\n\u{1b}[2Jline\ttwo\u{9b}\n\n"),
+        "{piped:?}"
+    );
+    assert!(
+        piped.contains("[Unavailable external artifact](file:///tmp/a\u{1b}[2Jb.png)"),
+        "{piped:?}"
+    );
+}

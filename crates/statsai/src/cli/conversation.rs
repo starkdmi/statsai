@@ -2,7 +2,9 @@ use anyhow::{bail, ensure, Context, Result};
 use statsai_adapters::{default_adapters, ArchiveScan, ProviderAdapter, ScanCandidateFile};
 use statsai_core::{ArchiveContentKind, ArchiveConversation, SourceLocation};
 use statsai_store::{ScanFileStateEntry, Store};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::io::{IsTerminal, Write};
 use std::time::Instant;
 
 use super::args::{ConversationCommand, ConversationSubcommand};
@@ -120,7 +122,7 @@ pub(crate) fn conversation(
                 .with_context(|| format!("archived conversation not found: {conversation_id}"))?;
             match format.as_str() {
                 "json" => println!("{}", serde_json::to_string_pretty(&conversation)?),
-                "markdown" | "md" => print_archive_markdown(&conversation),
+                "markdown" | "md" => print_archive_markdown(&conversation)?,
                 _ => bail!("unsupported conversation export format: {format}"),
             }
             Ok(())
@@ -604,48 +606,89 @@ fn print_archive_conversation(conversation: &ArchiveConversation) {
     }
 }
 
-fn print_archive_markdown(conversation: &ArchiveConversation) {
-    println!(
+fn print_archive_markdown(conversation: &ArchiveConversation) -> Result<()> {
+    let stdout = std::io::stdout();
+    let escape_controls = stdout.is_terminal();
+    let mut out = std::io::BufWriter::new(stdout.lock());
+    write_archive_markdown(&mut out, conversation, escape_controls)?;
+    out.flush()?;
+    Ok(())
+}
+
+/// Writes the Markdown export of an archived conversation.
+///
+/// With `escape_controls`, as when stdout is a terminal, archived text is
+/// escaped the way `conversation show` escapes it, so control characters in a
+/// transcript are shown rather than acted on. A file or a pipe gets the text
+/// exactly as archived.
+pub(crate) fn write_archive_markdown(
+    out: &mut impl Write,
+    conversation: &ArchiveConversation,
+    escape_controls: bool,
+) -> std::io::Result<()> {
+    let shown = |value| shown_text(value, escape_controls);
+    writeln!(
+        out,
         "# {}\n",
-        conversation
-            .title
-            .as_deref()
-            .unwrap_or("Untitled conversation")
-    );
-    println!("- Provider: `{}`", conversation.provider);
-    println!("- Conversation: `{}`", conversation.conversation_id);
-    println!("- Completeness: `{:?}`\n", conversation.completeness);
+        shown(
+            conversation
+                .title
+                .as_deref()
+                .unwrap_or("Untitled conversation")
+        )
+    )?;
+    writeln!(out, "- Provider: `{}`", shown(&conversation.provider))?;
+    writeln!(
+        out,
+        "- Conversation: `{}`",
+        shown(&conversation.conversation_id)
+    )?;
+    writeln!(out, "- Completeness: `{:?}`\n", conversation.completeness)?;
     for item in &conversation.items {
         let label = item
             .role
             .map(|role| format!("{role:?}"))
             .unwrap_or_else(|| format!("{:?}", item.kind));
-        println!("## {label}\n");
+        writeln!(out, "## {label}\n")?;
         for part in &item.parts {
             if let Some(text) = part.text.as_deref() {
-                println!("{text}\n");
+                writeln!(out, "{}\n", shown(text))?;
             } else if let Some(data) = part.data_base64.as_deref() {
-                let mime = part
-                    .mime_type
-                    .as_deref()
-                    .unwrap_or("application/octet-stream");
+                let mime = shown(
+                    part.mime_type
+                        .as_deref()
+                        .unwrap_or("application/octet-stream"),
+                );
                 if part.kind == ArchiveContentKind::Image {
-                    println!(
+                    writeln!(
+                        out,
                         "![{}](data:{};base64,{})\n",
-                        part.name.as_deref().unwrap_or("archived image"),
+                        shown(part.name.as_deref().unwrap_or("archived image")),
                         mime,
-                        data
-                    );
+                        shown(data)
+                    )?;
                 } else {
-                    println!(
+                    writeln!(
+                        out,
                         "[Embedded {}: {} bytes, sha256 `{}`]\n",
-                        mime, part.original_bytes, part.content_hash
-                    );
+                        mime,
+                        part.original_bytes,
+                        shown(&part.content_hash)
+                    )?;
                 }
             } else if let Some(uri) = part.external_uri.as_deref() {
-                println!("[Unavailable external artifact]({uri})\n");
+                writeln!(out, "[Unavailable external artifact]({})\n", shown(uri))?;
             }
         }
+    }
+    Ok(())
+}
+
+fn shown_text(value: &str, escape_controls: bool) -> Cow<'_, str> {
+    if escape_controls {
+        terminal_safe(value)
+    } else {
+        Cow::Borrowed(value)
     }
 }
 
