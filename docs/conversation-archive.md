@@ -90,7 +90,9 @@ from canonical content and can be rebuilt without changing the archive.
 Use `statsai conversation stats` to inspect archived text and binary sizes and
 the number of missing content parts. Use `statsai conversation show <id> --json`
 or `conversation export <id> --format json` when exact artifact payloads are
-required.
+required. `conversation export <id> --format markdown` escapes control
+characters when it writes to a terminal, as `show` does; redirected to a file or
+a pipe, it keeps the archived text exactly.
 
 ## Privacy-Filtered Dataset
 

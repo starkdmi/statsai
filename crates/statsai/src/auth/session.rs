@@ -709,10 +709,13 @@ pub(crate) fn listen_for_callback(
             let query = &url[query_idx + 1..];
             for param in query.split('&') {
                 if let Some((key, value)) = param.split_once('=') {
+                    // A value that does not decode is rejected like a wrong
+                    // state below, so the listener keeps waiting for the real
+                    // callback.
                     if key == "code" {
-                        code = Some(percent_decode(value)?);
+                        code = percent_decode(value).ok();
                     } else if key == "state" {
-                        state = Some(percent_decode(value)?);
+                        state = percent_decode(value).ok();
                     }
                 }
             }

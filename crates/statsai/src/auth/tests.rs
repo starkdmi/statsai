@@ -1161,6 +1161,25 @@ fn oauth_callback_keeps_state_checks_and_header_limits() {
     assert!(rejected.contains("400"), "{rejected}");
     assert!(receiver.try_recv().is_err());
 
+    for query in [
+        "code=%FF&state=state-expected",
+        "code=abc&state=%FF",
+        "code=abc&state=%C3",
+    ] {
+        let mut malformed = TcpStream::connect(&address).expect("connect");
+        malformed
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("timeout");
+        malformed
+            .write_all(
+                format!("GET /callback?{query} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes(),
+            )
+            .expect("write");
+        let rejected = read_socket(&mut malformed);
+        assert!(rejected.contains("400"), "{query}: {rejected}");
+        assert!(receiver.try_recv().is_err(), "{query}");
+    }
+
     let mut valid = TcpStream::connect(&address).expect("connect");
     valid
         .set_read_timeout(Some(Duration::from_secs(2)))

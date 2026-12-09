@@ -289,3 +289,115 @@ fn search_preview_is_escaped_before_it_is_truncated() {
         "a\\u{1b}[2J b"
     );
 }
+
+#[test]
+fn markdown_export_escapes_controls_only_for_a_terminal() {
+    let item_id = "item_controls".to_string();
+    let mut external = statsai_core::ArchiveContentPart::text(
+        statsai_core::archive_content_id(&item_id, 1),
+        1,
+        ArchiveContentKind::File,
+        String::new(),
+    );
+    external.text = None;
+    external.external_uri = Some("file:///tmp/a\u{1b}[2Jb.png".to_string());
+    let image = statsai_core::ArchiveContentPart::binary_bytes(
+        statsai_core::archive_content_id(&item_id, 2),
+        2,
+        ArchiveContentKind::Image,
+        Some("image/png\u{1b}[2J".to_string()),
+        Some("pic\u{1b}[2J\u{202e}.png".to_string()),
+        b"x",
+    );
+    let file = statsai_core::ArchiveContentPart::binary_bytes(
+        statsai_core::archive_content_id(&item_id, 3),
+        3,
+        ArchiveContentKind::File,
+        Some("text/plain\u{1b}[2J".to_string()),
+        Some("notes.txt".to_string()),
+        b"x",
+    );
+    let file_hash = file.content_hash.clone();
+    let conversation = ArchiveConversation {
+        schema_version: statsai_core::ARCHIVE_CONVERSATION_SCHEMA_VERSION.to_string(),
+        conversation_id: "conv_controls".to_string(),
+        provider: "archive_test".to_string(),
+        source_id: statsai_core::SourceId("controls".to_string()),
+        native_conversation_id: "controls".to_string(),
+        title: Some("Title \u{1b}[2J\u{202e}".to_string()),
+        project: None,
+        started_at: None,
+        updated_at: None,
+        completeness: statsai_core::ArchiveCompleteness::Complete,
+        missing_content_count: 0,
+        missing_content_scope_id: None,
+        discarded_source_record_ids: Vec::new(),
+        superseded_conversation_ids: Vec::new(),
+        items: vec![statsai_core::ArchiveItem {
+            item_id: item_id.clone(),
+            native_item_id: None,
+            source_record_id: None,
+            ordinal: 0,
+            kind: statsai_core::ArchiveItemKind::Message,
+            role: None,
+            created_at: None,
+            model: None,
+            tool_name: None,
+            tool_call_id: None,
+            status: None,
+            usage: None,
+            parts_authoritative: true,
+            parts: vec![
+                statsai_core::ArchiveContentPart::text(
+                    statsai_core::archive_content_id(&item_id, 0),
+                    0,
+                    ArchiveContentKind::Text,
+                    "line one\n\u{1b}[2Jline\ttwo\u{9b}".to_string(),
+                ),
+                external,
+                image,
+                file,
+            ],
+        }],
+    };
+    let render = |escape_controls| {
+        let mut out = Vec::new();
+        write_archive_markdown(&mut out, &conversation, escape_controls).expect("render");
+        String::from_utf8(out).expect("utf-8")
+    };
+
+    let terminal = render(true);
+    for control in ['\u{1b}', '\u{9b}', '\u{202e}'] {
+        assert!(!terminal.contains(control), "{terminal:?}");
+    }
+    assert_eq!(
+        terminal,
+        format!(
+            "# Title \\u{{1b}}[2J\\u{{202e}}\n\n\
+             - Provider: `archive_test`\n\
+             - Conversation: `conv_controls`\n\
+             - Completeness: `Complete`\n\n\
+             ## Message\n\n\
+             line one\n\\u{{1b}}[2Jline\ttwo\\u{{9b}}\n\n\
+             [Unavailable external artifact](file:///tmp/a\\u{{1b}}[2Jb.png)\n\n\
+             ![pic\\u{{1b}}[2J\\u{{202e}}.png](data:image/png\\u{{1b}}[2J;base64,eA==)\n\n\
+             [Embedded text/plain\\u{{1b}}[2J: 1 bytes, sha256 `{file_hash}`]\n\n"
+        )
+    );
+
+    // Not a terminal: the output is what export wrote before escaping existed.
+    assert_eq!(
+        render(false),
+        format!(
+            "# Title \u{1b}[2J\u{202e}\n\n\
+             - Provider: `archive_test`\n\
+             - Conversation: `conv_controls`\n\
+             - Completeness: `Complete`\n\n\
+             ## Message\n\n\
+             line one\n\u{1b}[2Jline\ttwo\u{9b}\n\n\
+             [Unavailable external artifact](file:///tmp/a\u{1b}[2Jb.png)\n\n\
+             ![pic\u{1b}[2J\u{202e}.png](data:image/png\u{1b}[2J;base64,eA==)\n\n\
+             [Embedded text/plain\u{1b}[2J: 1 bytes, sha256 `{file_hash}`]\n\n"
+        )
+    );
+}
