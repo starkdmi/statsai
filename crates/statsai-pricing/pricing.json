@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "version": 11,
-  "catalog": "official:2026-12-07",
+  "version": 12,
+  "catalog": "official:2026-12-12",
   "models": {
     "claude-fable-5-2": {
       "note": "Launch price, 2026-11-09. Mythos 5.2 uses the same rates. Cache reads are 0.025x input. The 1M window has no long-context surcharge. Fast input and output are 2x; prompt-cache multipliers apply on top of that fast input rate: 1.25x 5-minute writes and 0.025x cache reads. https://platform.claude.com/docs/en/about-claude/pricing https://platform.claude.com/docs/en/models/fable-5-2/overview https://www.anthropic.com/claude-fable-and-mythos-5-2",
@@ -153,6 +153,14 @@
       "prices": [
         { "from": null, "input": 1, "cache_write": 1.25, "cache_read": 0.1, "output": 5 }
       ]
+    },
+    "gpt-6.3-astra": {
+      "note": "Launch price. Cache writes are the 30-minute rate; a 12-hour write is $20/M. Prompts over 272k use the shared long-context multiplier; fast is 2x. gpt-6.3-astra-healthcare lists the same standard and long-context rates; its promotional pricing holds at least through 2026-12-31, with no post-promo rate stated. https://developers.openai.com/api/docs/pricing https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "prices": [
+        { "from": null, "input": 8, "cache_write": 10, "cache_read": 0.4, "output": 40 }
+      ],
+      "long_context": { "above": 272000, "input": 2, "output": 1.5 },
+      "fast": { "multiplier": 2 }
     },
     "gpt-6.2-astra": {
       "note": "Launch price, 2026-11-17. Cache writes are the 30-minute rate. Prompts over 272k use the shared long-context multiplier; fast is 2x. https://developers.openai.com/api/docs/pricing https://developers.openai.com/api/docs/models/gpt-6.2-astra",
@@ -655,6 +663,7 @@
     "gpt-5.4": [],
     "gpt-5.4-mini": [],
     "gpt-5.4-nano": [],
+    "gpt-6.3-astra": [],
     "gpt-6.2-astra": [],
     "gpt-6.2-sol": [],
     "gpt-6-astra": ["gpt-6-astra-codex"],
@@ -731,6 +740,7 @@
     { "contains": ["claude-haiku-3-5", "claude-haiku-3.5"], "model": "claude-haiku-3-5" },
     { "contains": ["gpt-daybreak-blue-latest"], "model": "gpt-daybreak-blue-latest", "whole_version": true, "note": "Deprecated alias of gpt-5.6-sol. Above the gpt rules, none of which this name contains. https://developers.openai.com/api/docs/models/gpt-daybreak-blue-latest" },
     { "contains": ["gpt-daybreak-red-latest"], "model": "gpt-daybreak-red-latest", "whole_version": true, "note": "Deprecated alias of gpt-5.6-cyber. https://developers.openai.com/api/docs/models/gpt-daybreak-red-latest" },
+    { "contains": ["gpt-6.3-astra"], "model": "gpt-6.3-astra", "note": "Above the other gpt rules. Suffixed and dated ids, including gpt-6.3-astra-healthcare, which publishes the same rates. https://developers.openai.com/api/docs/pricing https://developers.openai.com/api/docs/models/gpt-6.3-astra" },
     { "contains": ["gpt-6.2-astra"], "model": "gpt-6.2-astra" },
     { "contains": ["gpt-6.2-sol"], "model": "gpt-6.2-sol" },
     { "contains": ["gpt-6-astra-healthcare"], "model": "gpt-6-astra-healthcare", "whole_version": true, "note": "Above the gpt-6-astra rule, which gpt-6-astra-healthcare contains. The 30-minute cache-write cell is blank. https://developers.openai.com/api/docs/pricing" },
