@@ -5,9 +5,6 @@
 
 use serde_json::Value;
 
-/// Vocabulary revision for the public-registry binary head list.
-#[allow(dead_code)]
-pub const ACTIVITY_SHELL_BIN_REVISION: &str = "activity-shell-bins.v1";
 pub const OTHER_COMMAND: &str = "other";
 
 const RESERVED_WORDS: &[&str] = &[
@@ -697,7 +694,6 @@ mod tests {
             "cargo"
         );
         assert_eq!(classify_shell_argv(&["git".into(), "status".into()]), "git");
-        assert_eq!(ACTIVITY_SHELL_BIN_REVISION, "activity-shell-bins.v1");
         assert!(shell_command_is_write(
             "cat <<'EOF' > src/main.rs\nfn main() {}\nEOF"
         ));
