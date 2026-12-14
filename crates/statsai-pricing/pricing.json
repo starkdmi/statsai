@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "version": 12,
-  "catalog": "official:2026-12-12",
+  "version": 13,
+  "catalog": "official:2026-12-14",
   "models": {
     "claude-fable-5-2": {
       "note": "Launch price, 2026-11-09. Mythos 5.2 uses the same rates. Cache reads are 0.025x input. The 1M window has no long-context surcharge. Fast input and output are 2x; prompt-cache multipliers apply on top of that fast input rate: 1.25x 5-minute writes and 0.025x cache reads. https://platform.claude.com/docs/en/about-claude/pricing https://platform.claude.com/docs/en/models/fable-5-2/overview https://www.anthropic.com/claude-fable-and-mythos-5-2",
@@ -279,6 +279,12 @@
         { "from": null, "input": 12.5, "cache_write": 12.5, "cache_read": 1.25, "output": 75 }
       ]
     },
+    "gpt-5.5-pro": {
+      "note": "Standard rate for prompts under 272k. The model page says there is no cached-input discount, and the pricing table leaves the 30-minute cache write blank, so cache reads and writes bill as input. Fast mode is not listed. The standard row is labeled for prompts under 272k; the page does not state the long-context multiplier. https://developers.openai.com/api/docs/pricing https://developers.openai.com/api/docs/models/gpt-5.5-pro",
+      "prices": [
+        { "from": null, "input": 30, "cache_write": 30, "cache_read": 30, "output": 180 }
+      ]
+    },
     "gpt-5.5": {
       "note": "Uses the same >272k tier as the other OpenAI models: 2x input and cached input, 1.5x output (https://developers.openai.com/api/docs/models/gpt-5.5). Fast is 2.5x and has no long-context rate: the fast card leaves the >272k cells blank, so one request over 272k is served and billed at standard. Cache writes bill as input. https://developers.openai.com/api/docs/pricing https://openai.com/api-fast-mode/ https://developers.openai.com/api/docs/guides/fast-mode",
       "prices": [
@@ -291,6 +297,13 @@
         ],
         "max_prompt": 272000
       }
+    },
+    "gpt-5.4-pro": {
+      "note": "Standard rate for prompts under 272k. The pricing table leaves cached input and the 30-minute cache write blank, so both bill as input. Prompts over 272k are 2x input and 1.5x output. Fast mode is not listed. https://developers.openai.com/api/docs/pricing https://developers.openai.com/api/docs/models/gpt-5.4-pro",
+      "prices": [
+        { "from": null, "input": 30, "cache_write": 30, "cache_read": 30, "output": 180 }
+      ],
+      "long_context": { "above": 272000, "input": 2, "output": 1.5 }
     },
     "gpt-5.4": {
       "note": "Fast is 2x but, like GPT-5.5, has no fast long-context rate: one fast request over 272k is billed at standard. Cache writes bill as input. https://developers.openai.com/api/docs/pricing https://openai.com/api-fast-mode/",
@@ -330,6 +343,12 @@
         { "from": null, "input": 1.75, "cache_write": 1.75, "cache_read": 0.175, "output": 14 }
       ]
     },
+    "gpt-5.2-pro": {
+      "note": "Previous pro model. Input is $21 and output is $168. The cached-input cell is blank, and the row has no cache-write column, so cache reads and writes bill as input. No fast rate and no long-context tier are published. The gpt-5.2 catch-all would bill this id at GPT-5.2 rates. https://developers.openai.com/api/docs/pricing https://developers.openai.com/api/docs/models/gpt-5.2-pro",
+      "prices": [
+        { "from": null, "input": 21, "cache_write": 21, "cache_read": 21, "output": 168 }
+      ]
+    },
     "gpt-5.2": {
       "prices": [
         { "from": null, "input": 1.75, "cache_write": 1.75, "cache_read": 0.175, "output": 14 }
@@ -359,6 +378,12 @@
     "gpt-5.1-codex-max": {
       "prices": [
         { "from": null, "input": 1.25, "cache_write": 1.25, "cache_read": 0.125, "output": 10 }
+      ]
+    },
+    "gpt-5-pro": {
+      "note": "Shut down. Last published rates are input $15 and output $120. The model page lists no cache rate, so cache reads and writes bill as input. No fast rate and no long-context tier are published. The gpt-5 catch-all would bill this id at GPT-5 rates. https://developers.openai.com/api/docs/models/gpt-5-pro",
+      "prices": [
+        { "from": null, "input": 15, "cache_write": 15, "cache_read": 15, "output": 120 }
       ]
     },
     "gpt-5": {
@@ -652,15 +677,18 @@
     "claude-haiku-4-5": ["claude-haiku-4.5"],
     "claude-haiku-3-5": ["claude-haiku-3.5"],
     "gpt-5": ["gpt-5-chat-latest"],
+    "gpt-5-pro": [],
     "gpt-5.1": ["gpt-5.1-chat-latest"],
     "gpt-5-codex": ["gpt-5.1-codex"],
     "gpt-5.1-codex-max": [],
     "gpt-5-mini": ["gpt-5.1-codex-mini"],
     "gpt-5.2": ["gpt-5.2-chat-latest", "gpt-5.2-codex"],
+    "gpt-5.2-pro": [],
     "gpt-5.3-codex": [],
     "gpt-5.3-chat-latest": [],
     "codex-auto-review": [],
     "gpt-5.4": [],
+    "gpt-5.4-pro": [],
     "gpt-5.4-mini": [],
     "gpt-5.4-nano": [],
     "gpt-6.3-astra": [],
@@ -680,6 +708,7 @@
     "gpt-5.6-cyber": [],
     "gpt-5.5-cyber-preview": [],
     "gpt-5.5": [],
+    "gpt-5.5-pro": [],
     "gpt-5-nano": [],
     "composer-2.5": ["grok-composer-2.5"],
     "composer-2.5-fast": ["grok-composer-2.5-fast"],
@@ -757,20 +786,24 @@
     { "contains": ["gpt-5.6-cyber"], "model": "gpt-5.6-cyber", "whole_version": true, "note": "Above the gpt-5 rule, which gpt-5.6-cyber contains. https://developers.openai.com/api/docs/pricing" },
     { "contains": ["gpt-5.6"], "model": "gpt-5.6-sol", "whole_version": true, "note": "The unsuffixed gpt-5.6 routes to Sol, so effort, dated and proxy-wrapped spellings of it do too. Below the Sol, Terra, Luna and cyber rules, whose names contain gpt-5.6, and above the gpt-5 rule. https://developers.openai.com/api/docs/models/gpt-5.6-sol" },
     { "contains": ["gpt-5.5-cyber"], "model": "gpt-5.5-cyber-preview", "whole_version": true, "note": "Above the gpt-5.5 rule, which gpt-5.5-cyber-preview contains. https://developers.openai.com/api/docs/pricing" },
+    { "contains": ["gpt-5.5-pro"], "model": "gpt-5.5-pro", "whole_version": true, "note": "Above the gpt-5.5 rule, which gpt-5.5-pro contains. Dated snapshots such as gpt-5.5-pro-2026-04-23 match; a dated GPT-5.5 id does not. https://developers.openai.com/api/docs/models/gpt-5.5-pro" },
     { "contains": ["gpt-5.5"], "model": "gpt-5.5" },
     { "contains": ["gpt-5.4-mini"], "model": "gpt-5.4-mini" },
     { "contains": ["gpt-5.4-nano"], "model": "gpt-5.4-nano" },
+    { "contains": ["gpt-5.4-pro"], "model": "gpt-5.4-pro", "whole_version": true, "note": "Above the gpt-5.4 rule, which gpt-5.4-pro contains. Dated snapshots such as gpt-5.4-pro-2026-03-05 match; a dated GPT-5.4 id does not. https://developers.openai.com/api/docs/models/gpt-5.4-pro" },
     { "contains": ["gpt-5.4"], "model": "gpt-5.4" },
     { "contains": ["codex-auto-review"], "model": "codex-auto-review" },
     { "contains": ["gpt-5.1-codex-mini"], "model": "gpt-5-mini" },
     { "contains": ["gpt-5.1-codex-max"], "model": "gpt-5.1-codex-max" },
     { "contains": ["gpt-5.3-codex"], "model": "gpt-5.3-codex" },
+    { "contains": ["gpt-5.2-pro"], "model": "gpt-5.2-pro", "whole_version": true, "note": "Above the gpt-5.2 rule, which gpt-5.2-pro contains. https://developers.openai.com/api/docs/models/gpt-5.2-pro" },
     { "contains": ["gpt-5.2-codex", "gpt-5.2-chat-latest", "gpt-5.2"], "model": "gpt-5.2" },
     { "contains": ["gpt-5.1-codex"], "model": "gpt-5-codex" },
     { "contains": ["gpt-5.1-chat-latest", "gpt-5.1"], "model": "gpt-5.1" },
     { "contains": ["gpt-5-mini"], "model": "gpt-5-mini" },
     { "contains": ["gpt-5-nano"], "model": "gpt-5-nano" },
     { "contains": ["gpt-5.3-chat-latest"], "model": "gpt-5.3-chat-latest", "whole_version": true, "note": "Above the gpt-5 rule, which gpt-5.3-chat-latest contains. https://developers.openai.com/api/docs/models/gpt-5.3-chat-latest" },
+    { "contains": ["gpt-5-pro"], "model": "gpt-5-pro", "whole_version": true, "note": "Above the gpt-5 rule, which gpt-5-pro contains. The model is shut down; the snapshot id is gpt-5-pro-2025-10-06. https://developers.openai.com/api/docs/models/gpt-5-pro" },
     { "contains": ["gpt-5-chat-latest", "gpt-5"], "model": "gpt-5" },
     { "contains": ["grok-composer-2.5-fast", "composer-2.5-fast"], "model": "composer-2.5-fast" },
     { "contains": ["grok-composer-2.5", "composer-2.5"], "model": "composer-2.5" },
