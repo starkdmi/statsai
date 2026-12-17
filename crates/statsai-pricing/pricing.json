@@ -280,10 +280,11 @@
       ]
     },
     "gpt-5.5-pro": {
-      "note": "Standard rate for prompts under 272k. The model page says there is no cached-input discount, and the pricing table leaves the 30-minute cache write blank, so cache reads and writes bill as input. Fast mode is not listed. The standard row is labeled for prompts under 272k; the page does not state the long-context multiplier. https://developers.openai.com/api/docs/pricing https://developers.openai.com/api/docs/models/gpt-5.5-pro",
+      "note": "Standard rate for prompts under 272k. The model page says there is no cached-input discount, and the pricing table leaves the 30-minute cache write blank, so cache reads and writes bill as input. Prompts over 272k are 2x input and 1.5x output ($60 and $270 on the pricing table's long-context row); the model page does not state the multiplier. Fast mode is not listed. https://developers.openai.com/api/docs/pricing https://developers.openai.com/api/docs/models/gpt-5.5-pro",
       "prices": [
         { "from": null, "input": 30, "cache_write": 30, "cache_read": 30, "output": 180 }
-      ]
+      ],
+      "long_context": { "above": 272000, "input": 2, "output": 1.5 }
     },
     "gpt-5.5": {
       "note": "Uses the same >272k tier as the other OpenAI models: 2x input and cached input, 1.5x output (https://developers.openai.com/api/docs/models/gpt-5.5). Fast is 2.5x and has no long-context rate: the fast card leaves the >272k cells blank, so one request over 272k is served and billed at standard. Cache writes bill as input. https://developers.openai.com/api/docs/pricing https://openai.com/api-fast-mode/ https://developers.openai.com/api/docs/guides/fast-mode",
