@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "version": 13,
-  "catalog": "official:2026-12-14",
+  "version": 14,
+  "catalog": "official:2026-12-18",
   "models": {
     "claude-fable-5-2": {
       "note": "Launch price, 2026-11-09. Mythos 5.2 uses the same rates. Cache reads are 0.025x input. The 1M window has no long-context surcharge. Fast input and output are 2x; prompt-cache multipliers apply on top of that fast input rate: 1.25x 5-minute writes and 0.025x cache reads. https://platform.claude.com/docs/en/about-claude/pricing https://platform.claude.com/docs/en/models/fable-5-2/overview https://www.anthropic.com/claude-fable-and-mythos-5-2",
@@ -268,10 +268,11 @@
       "fast": { "multiplier": 2 }
     },
     "gpt-5.6-cyber": {
-      "note": "Daybreak trusted-access rate. Cache writes are the 30-minute rate; the 12-hour write is $31.25/M. Long-context cells are blank, so there is no long-context tier. https://developers.openai.com/api/docs/pricing",
+      "note": "Daybreak trusted-access rate. Cache writes are the 30-minute rate, 1.25x input; the 12-hour write is $31.25/M. The model page prices prompts over 272k input tokens at 2x input and 1.5x output for the full request, the same tier as the rest of GPT-5.6, and lists a 272,000-token maximum input, so the tier rarely applies. The pricing table leaves the long-context cells blank. Cached input over 272k is not stated and takes the family's 2x. https://developers.openai.com/api/docs/models/gpt-5.6-cyber https://developers.openai.com/api/docs/pricing",
       "prices": [
         { "from": null, "input": 12.5, "cache_write": 15.625, "cache_read": 1.25, "output": 75 }
-      ]
+      ],
+      "long_context": { "above": 272000, "input": 2, "output": 1.5 }
     },
     "gpt-5.5-cyber-preview": {
       "note": "Daybreak trusted-access rate. The 30-minute cache-write cell is blank, so cache writes bill as input. Long-context cells are blank, so there is no long-context tier. https://developers.openai.com/api/docs/pricing",
