@@ -133,7 +133,12 @@ pub(crate) fn codex_quota_observation(
         }),
         reached_type: quota_string_at_any(
             &raw_rate_limits,
-            &["reached_type", "reachedType", "limit_reached_type"],
+            &[
+                "rate_limit_reached_type",
+                "reached_type",
+                "reachedType",
+                "limit_reached_type",
+            ],
         ),
         credits: QuotaCreditsV1 {
             has_credits: credits_value

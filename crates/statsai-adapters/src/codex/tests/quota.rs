@@ -224,3 +224,100 @@ fn codex_quota_links_consumed_samples_and_drops_usage_on_a_repeated_total() {
         .usage_event_id
         .is_none());
 }
+
+#[test]
+fn codex_quota_status_reads_the_reached_type_codex_writes_and_keeps_a_spend_snapshot_raw() {
+    let adapter = CodexAdapter;
+    let source = codex_source_for_root(
+        &adapter,
+        Path::new("/tmp/codex-home"),
+        LocationOrigin::Configured,
+    );
+    let observed_at = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 0).unwrap();
+    let observe = |rate_limits: Value| {
+        let value = serde_json::json!({
+            "type": "event_msg",
+            "payload": {"type": "token_count", "rate_limits": rate_limits}
+        });
+        codex_quota_observation(
+            &source,
+            Path::new("/tmp/codex-home/sessions/thread.jsonl"),
+            3,
+            observed_at,
+            None,
+            &value,
+        )
+        .expect("quota observation")
+    };
+    let primary = serde_json::json!({
+        "used_percent": 100.0,
+        "window_minutes": 10080,
+        "resets_at": 1798000000
+    });
+
+    // Codex writes the field as `rate_limit_reached_type`, an enum string when
+    // a limit is hit and null otherwise.
+    let reached = observe(serde_json::json!({
+        "limit_id": "codex",
+        "primary": primary,
+        "rate_limit_reached_type": "workspace_member_usage_limit_reached"
+    }));
+    assert_eq!(
+        reached.observation.status.reached_type.as_deref(),
+        Some("workspace_member_usage_limit_reached")
+    );
+    assert_eq!(reached.windows.len(), 1);
+
+    let not_reached = observe(serde_json::json!({
+        "limit_id": "codex",
+        "primary": primary,
+        "rate_limit_reached_type": null
+    }));
+    assert_eq!(not_reached.observation.status.reached_type, None);
+
+    // The names the reader used before still work.
+    let legacy = observe(serde_json::json!({
+        "primary": primary,
+        "reached_type": "weekly"
+    }));
+    assert_eq!(
+        legacy.observation.status.reached_type.as_deref(),
+        Some("weekly")
+    );
+
+    // A managed-gateway spend snapshot has `remaining_percent` and `resets_at`
+    // but no `window_minutes` or `used_percent`, so it is kept as a raw status
+    // blob and never becomes a quota window, whatever its remaining percent.
+    for (limit, used, remaining_percent) in [("unlimited", "4.00", 100), ("0", "0", 0)] {
+        let spend = serde_json::json!({
+            "unit": "usd",
+            "limit": limit,
+            "used": used,
+            "remaining_percent": remaining_percent,
+            "resets_at": 1798761600
+        });
+        let gateway = observe(serde_json::json!({
+            "limit_id": "codex",
+            "primary": primary,
+            "individual_limit": spend,
+            "spend_control_reached": remaining_percent == 0,
+            "rate_limit_reached_type": null
+        }));
+        assert_eq!(gateway.windows.len(), 1, "limit {limit}");
+        assert_eq!(gateway.windows[0].provider_slot, "primary");
+        assert_eq!(
+            gateway.observation.status.individual_limit,
+            Some(spend.clone())
+        );
+        assert_eq!(gateway.observation.status.reached_type, None);
+
+        let spend_only = observe(serde_json::json!({
+            "limit_id": "codex",
+            "primary": null,
+            "secondary": null,
+            "individual_limit": spend,
+        }));
+        assert!(spend_only.windows.is_empty(), "limit {limit}");
+        assert_eq!(spend_only.observation.status.individual_limit, Some(spend));
+    }
+}

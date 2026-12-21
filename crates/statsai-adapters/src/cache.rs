@@ -20,7 +20,9 @@ pub(crate) const SCAN_CACHE_SIGNATURE_VERSION: &str = "scan-cache.v1";
 // compaction boundaries, and each call's model, for the prompt-cache report.
 // branch-label.v39: turn_context lines keep the branch session_meta recorded
 // instead of taking the checkout's HEAD at scan time.
-pub(crate) const CODEX_SCAN_CACHE_PARSER_REVISION: &str = "branch-label.v39";
+// quota-status.v40: quota observations keep the limit type Codex writes as
+// `rate_limit_reached_type`.
+pub(crate) const CODEX_SCAN_CACHE_PARSER_REVISION: &str = "quota-status.v40";
 // session-metadata.v30: Claude user-message counts include only typed prompts,
 // not tool results, meta lines, or compaction summaries. (v29: events carry the
 // session's custom or AI title and the prompt that started their turn.)
