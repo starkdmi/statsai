@@ -1620,3 +1620,384 @@ fn claude_compaction_copies_keep_the_marks_of_the_call_they_copy() {
         Some("2026-08-05T10:31:00Z".parse().expect("timestamp"))
     );
 }
+
+fn scan_projects(root: &Path) -> AdapterScan {
+    let source = SourceLocation::local_adapter(
+        CLAUDE_CODE_PROVIDER,
+        "test",
+        "0",
+        root,
+        LocationOrigin::Configured,
+    );
+    scan_claude_source(&ClaudeCodeAdapter, &source, &options()).expect("scan")
+}
+
+fn source_file_hash(path: &Path) -> String {
+    statsai_core::hash_text(&statsai_core::canonical_display(path))
+}
+
+fn session_hash(raw: &str) -> String {
+    statsai_core::hash_text(raw)
+}
+
+fn agent_hash(agent_id: &str) -> String {
+    statsai_core::hash_text(&format!("claude_agent:{agent_id}"))[..24].to_string()
+}
+
+#[test]
+fn claude_resumed_copies_dedupe_onto_the_first_transcript_until_a_later_snapshot() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).expect("projects");
+    let original = projects.join("a.jsonl");
+    let resumed = projects.join("b.jsonl");
+    let usage = |session: &str, request: &str, message: &str, timestamp: &str, output: u64| {
+        format!(
+            r#"{{"timestamp":"{timestamp}","sessionId":"{session}","requestId":"{request}","message":{{"id":"{message}","usage":{{"input_tokens":1,"output_tokens":{output}}}}}}}"#
+        )
+    };
+    // Scan order is path order. An identical copy stays on the transcript
+    // accepted first, even when the copy sits on a later line. A later
+    // timestamp replaces the call even when its usage is smaller, so the
+    // timestamp is what wins, not the total. The same timestamp with a larger
+    // snapshot replaces it too, including when that snapshot is on an earlier
+    // line of another file: line numbers from two files are not an order.
+    std::fs::write(
+        &original,
+        [
+            usage("copied", "r-copy", "m-copy", "2026-05-01T00:00:00Z", 10),
+            usage("grown", "r-grow", "m-grow", "2026-05-01T00:00:00Z", 10),
+            usage("heavier", "r-heavy", "m-heavy", "2026-05-01T00:00:00Z", 5),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .expect("original transcript");
+    std::fs::write(
+        &resumed,
+        [
+            usage("heavier", "r-heavy", "m-heavy", "2026-05-01T00:00:00Z", 15),
+            usage("grown", "r-grow", "m-grow", "2026-05-01T00:00:05Z", 4),
+            usage("copied", "r-copy", "m-copy", "2026-05-01T00:00:00Z", 10),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .expect("resumed transcript");
+
+    let scan = scan_projects(dir.path());
+    assert_eq!(scan.events.len(), 3, "each provider record is one call");
+    assert_eq!(scan.diagnostics.duplicate_events, 3);
+
+    let event_for = |output: u64| {
+        scan.events
+            .iter()
+            .find(|event| event.usage.output_tokens == Some(output))
+            .unwrap_or_else(|| panic!("event with {output} output tokens"))
+    };
+    let file_of = |output: u64| {
+        event_for(output)
+            .parse_evidence
+            .as_ref()
+            .and_then(|evidence| evidence.source_file_path_hash.clone())
+    };
+    let line_of = |output: u64| {
+        event_for(output)
+            .parse_evidence
+            .as_ref()
+            .and_then(|evidence| evidence.source_line_number)
+    };
+    assert_eq!(
+        file_of(10).as_deref(),
+        Some(source_file_hash(&original).as_str())
+    );
+    assert_eq!(line_of(10), Some(1));
+    assert_eq!(
+        file_of(4).as_deref(),
+        Some(source_file_hash(&resumed).as_str())
+    );
+    assert_eq!(line_of(4), Some(2));
+    assert_eq!(
+        file_of(15).as_deref(),
+        Some(source_file_hash(&resumed).as_str())
+    );
+    assert_eq!(line_of(15), Some(1));
+}
+
+#[test]
+fn claude_blank_record_ids_do_not_merge_usage_snapshots() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).expect("projects");
+    let mut file = File::create(projects.join("session.jsonl")).expect("session");
+    // Empty and whitespace-only ids are not a provider-record identity, so
+    // each snapshot stays. A real id on the other half does not repair that.
+    let rows = [
+        ("2026-05-01T00:00:00Z", "m-empty-req", "", 10),
+        ("2026-05-01T00:00:01Z", "m-empty-req", "", 40),
+        ("2026-05-01T00:00:02Z", "m-blank-req", "   ", 7),
+        ("2026-05-01T00:00:03Z", "m-blank-req", "   ", 9),
+        ("2026-05-01T00:00:04Z", "", "r-empty-msg", 3),
+        ("2026-05-01T00:00:05Z", "", "r-empty-msg", 8),
+        ("2026-05-01T00:00:06Z", "   ", "r-blank-msg", 4),
+        ("2026-05-01T00:00:07Z", "   ", "r-blank-msg", 6),
+    ];
+    for (timestamp, message, request, output) in rows {
+        writeln!(
+            file,
+            r#"{{"timestamp":"{timestamp}","sessionId":"session-1","requestId":"{request}","message":{{"id":"{message}","usage":{{"input_tokens":1,"output_tokens":{output}}}}}}}"#
+        )
+        .expect("snapshot");
+    }
+
+    let scan = scan_projects(dir.path());
+    let outputs = scan
+        .events
+        .iter()
+        .map(|event| event.usage.output_tokens)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        outputs,
+        vec![
+            Some(10),
+            Some(40),
+            Some(7),
+            Some(9),
+            Some(3),
+            Some(8),
+            Some(4),
+            Some(6),
+        ]
+    );
+    assert_eq!(scan.diagnostics.duplicate_events, 0);
+}
+
+#[test]
+fn claude_snake_case_request_id_joins_the_same_provider_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).expect("projects");
+    let mut file = File::create(projects.join("session.jsonl")).expect("session");
+    writeln!(
+        file,
+        r#"{{"timestamp":"2026-05-01T00:00:00Z","sessionId":"session-1","requestId":"same","message":{{"id":"m1","usage":{{"input_tokens":1,"output_tokens":10}}}}}}"#
+    )
+    .expect("camel case request");
+    writeln!(
+        file,
+        r#"{{"timestamp":"2026-05-01T00:00:05Z","sessionId":"session-1","request_id":"same","message":{{"id":"m1","usage":{{"input_tokens":1,"output_tokens":30}}}}}}"#
+    )
+    .expect("snake case request");
+
+    let scan = scan_projects(dir.path());
+    assert_eq!(scan.events.len(), 1);
+    assert_eq!(scan.diagnostics.duplicate_events, 1);
+    assert_eq!(scan.events[0].usage.output_tokens, Some(30));
+    assert_eq!(
+        scan.events[0]
+            .parse_evidence
+            .as_ref()
+            .and_then(|evidence| evidence.source_line_number),
+        Some(2)
+    );
+}
+
+#[test]
+fn claude_session_identity_prefers_session_id_then_snake_case_then_file_stem() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).expect("projects");
+    std::fs::write(
+        projects.join("prefer.jsonl"),
+        "{\"timestamp\":\"2026-05-01T00:00:00Z\",\"sessionId\":\"keep-me\",\"session_id\":\"lose-me\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}\n",
+    )
+    .expect("both ids");
+    std::fs::write(
+        projects.join("alias-only.jsonl"),
+        "{\"timestamp\":\"2026-05-01T00:00:01Z\",\"session_id\":\"from-alias\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}\n",
+    )
+    .expect("snake case id");
+    std::fs::write(
+        projects.join("stem-name.jsonl"),
+        "{\"timestamp\":\"2026-05-01T00:00:02Z\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}\n",
+    )
+    .expect("no session id");
+
+    let scan = scan_projects(dir.path());
+    let session_for = |file: &str| {
+        let file_hash = source_file_hash(&projects.join(file));
+        scan.events
+            .iter()
+            .find(|event| {
+                event
+                    .parse_evidence
+                    .as_ref()
+                    .and_then(|evidence| evidence.source_file_path_hash.as_deref())
+                    == Some(file_hash.as_str())
+            })
+            .and_then(|event| event.session.local_session_id_hash.clone())
+    };
+    assert_eq!(
+        session_for("prefer.jsonl").as_deref(),
+        Some(session_hash("keep-me").as_str())
+    );
+    assert_eq!(
+        session_for("alias-only.jsonl").as_deref(),
+        Some(session_hash("from-alias").as_str())
+    );
+    assert_eq!(
+        session_for("stem-name.jsonl").as_deref(),
+        Some(session_hash("stem-name").as_str())
+    );
+}
+
+#[test]
+fn claude_blank_lines_are_not_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).expect("projects");
+    std::fs::write(
+        projects.join("session.jsonl"),
+        concat!(
+            "{\"timestamp\":\"2026-05-01T00:00:00Z\",\"sessionId\":\"s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}\n",
+            "\n",
+            "   \n",
+            "\r\n",
+            "{\"timestamp\":\"2026-05-01T00:00:01Z\",\"sessionId\":\"s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":3}}}\n",
+        ),
+    )
+    .expect("transcript");
+
+    let scan = scan_projects(dir.path());
+    assert_eq!(scan.diagnostics.raw_rows, 2);
+    assert_eq!(scan.diagnostics.invalid_rows, 0);
+    assert_eq!(scan.events.len(), 2);
+    assert_eq!(
+        scan.events[1]
+            .parse_evidence
+            .as_ref()
+            .and_then(|evidence| evidence.source_line_number),
+        Some(5),
+        "a blank line still occupies a source line"
+    );
+}
+
+#[test]
+fn claude_invalid_utf8_lines_count_as_invalid_rows() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).expect("projects");
+    let mut bytes = Vec::new();
+    bytes.extend(
+        br#"{"timestamp":"2026-05-01T00:00:00Z","sessionId":"s","message":{"usage":{"input_tokens":1,"output_tokens":2}}}"#,
+    );
+    bytes.push(b'\n');
+    bytes.extend([0xff, 0xfe]);
+    bytes.push(b'\n');
+    bytes.extend(
+        br#"{"timestamp":"2026-05-01T00:00:02Z","sessionId":"s","message":{"usage":{"input_tokens":1,"output_tokens":4}}}"#,
+    );
+    bytes.push(b'\n');
+    std::fs::write(projects.join("session.jsonl"), bytes).expect("transcript");
+
+    let scan = scan_projects(dir.path());
+    assert_eq!(scan.events.len(), 2);
+    assert_eq!(scan.diagnostics.invalid_rows, 1);
+    assert_eq!(scan.diagnostics.raw_rows, 3);
+}
+
+#[test]
+fn claude_subagent_file_without_an_agent_id_shares_the_sidechain_hash() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let agents = dir
+        .path()
+        .join("projects")
+        .join("example")
+        .join("session-1")
+        .join("subagents");
+    std::fs::create_dir_all(&agents).expect("subagents");
+    let mut file = File::create(agents.join("agent-a.jsonl")).expect("subagent file");
+    let rows = [
+        (1, "m-side", r#","isSidechain":true"#),
+        (2, "m-blank", r#","isSidechain":true,"agentId":"  ""#),
+        (3, "m-named", r#","isSidechain":false,"agentId":"worker-1""#),
+        (4, "m-off", r#","isSidechain":false"#),
+        (5, "m-plain", ""),
+    ];
+    for (output, message, extra) in rows {
+        writeln!(
+            file,
+            r#"{{"timestamp":"2026-05-01T00:00:0{output}Z","sessionId":"session-1","requestId":"r-{message}","message":{{"id":"{message}","usage":{{"input_tokens":1,"output_tokens":{output}}}}}{extra}}}"#
+        )
+        .expect("usage");
+    }
+
+    let scan = scan_projects(dir.path());
+    let hash_for = |output: u64| {
+        scan.events
+            .iter()
+            .find(|event| event.usage.output_tokens == Some(output))
+            .and_then(|event| event.context.as_ref())
+            .and_then(|context| context.agent_hash.clone())
+    };
+    assert_eq!(scan.events.len(), 5);
+    assert!(scan.events.iter().all(|event| {
+        event.session.local_session_id_hash.as_deref() == Some(session_hash("session-1").as_str())
+    }));
+    assert_eq!(
+        hash_for(1).as_deref(),
+        Some(agent_hash("sidechain").as_str())
+    );
+    assert_eq!(
+        hash_for(2).as_deref(),
+        Some(agent_hash("sidechain").as_str())
+    );
+    assert_eq!(
+        hash_for(3).as_deref(),
+        Some(agent_hash("worker-1").as_str())
+    );
+    assert_eq!(hash_for(4), None);
+    assert_eq!(hash_for(5), None);
+}
+
+#[test]
+fn claude_reads_top_level_usage_and_prefers_message_usage() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).expect("projects");
+    std::fs::write(
+        projects.join("session.jsonl"),
+        concat!(
+            // Older transcripts put usage on the record, not under message.
+            "{\"timestamp\":\"2026-05-01T00:00:00Z\",\"sessionId\":\"s\",\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}\n",
+            // When both are present, the nested message usage is the one kept.
+            "{\"timestamp\":\"2026-05-01T00:00:01Z\",\"sessionId\":\"s\",\"usage\":{\"input_tokens\":90,\"output_tokens\":90},\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}\n",
+        ),
+    )
+    .expect("transcript");
+
+    let scan = scan_projects(dir.path());
+    assert_eq!(scan.events.len(), 2);
+    assert_eq!(scan.events[0].usage.computed_total(), 7);
+    assert_eq!(scan.events[1].usage.computed_total(), 3);
+}
+
+#[test]
+fn claude_zero_token_usage_rows_are_skipped() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let projects = dir.path().join("projects");
+    std::fs::create_dir_all(&projects).expect("projects");
+    std::fs::write(
+        projects.join("session.jsonl"),
+        concat!(
+            "{\"timestamp\":\"2026-05-01T00:00:00Z\",\"sessionId\":\"s\",\"message\":{\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}}\n",
+            "{\"timestamp\":\"2026-05-01T00:00:01Z\",\"sessionId\":\"s\",\"message\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":2}}}\n",
+        ),
+    )
+    .expect("transcript");
+
+    let scan = scan_projects(dir.path());
+    assert_eq!(scan.diagnostics.skipped_zero_events, 1);
+    assert_eq!(scan.events.len(), 1);
+    assert_eq!(scan.events[0].usage.computed_total(), 3);
+}
