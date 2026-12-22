@@ -1,6 +1,7 @@
 //! Pricing version 9: GPT-5.6 Sol's promotion ends after 2026-11-30, every
 //! `gpt-5.6` id that names no other variant routes to Sol, and the Daybreak
 //! cyber models bill at their own rates instead of a family catch-all.
+//! Pricing version 14 adds GPT-5.6 Cyber's long-context tier.
 
 use super::*;
 use crate::catalog::pricing_for_model_on;
@@ -407,30 +408,15 @@ fn daybreak_cyber_models_use_their_published_rates() {
 }
 
 #[test]
-fn daybreak_cyber_models_have_no_fast_rate_or_long_context_tier() {
+fn daybreak_cyber_models_have_no_fast_rate() {
     let table = embedded_pricing();
     let when = at("2026-11-23T12:00:00Z");
-    // One known request with a 300k prompt keeps the base rates:
-    // 300k * $12.50 + 10k * $75.
-    let long_prompt = UsageCounts {
-        input_tokens: Some(300_000),
-        output_tokens: Some(10_000),
-        requests: Some(1),
-        ..UsageCounts::default()
-    };
+    let usage = one_million_of_each();
     for (name, model) in [
         ("gpt-5.6-cyber", "gpt-5.6-cyber"),
         ("gpt-5.5-cyber-preview", "gpt-5.5-cyber-preview"),
     ] {
-        let long = table.estimate_cost_at("codex", Some(&observed(name)), &long_prompt, &when);
-        assert_eq!(
-            long.estimated_api_equivalent_micro_usd,
-            Some(4_500_000),
-            "{name}"
-        );
-
         // A fast request bills at the standard rate.
-        let usage = one_million_of_each();
         let standard = table.estimate_cost_at("codex", Some(&observed(name)), &usage, &when);
         let fast = table.estimate_cost_at("codex", Some(&observed_fast(name)), &usage, &when);
         assert_eq!(
@@ -440,6 +426,112 @@ fn daybreak_cyber_models_have_no_fast_rate_or_long_context_tier() {
         assert_eq!(
             fast.pricing_source,
             Some(format!("codex_api_pricing:{model}")),
+            "{name}"
+        );
+    }
+}
+
+/// One known request with `input` uncached prompt tokens and 10k output.
+fn one_request(input: u64) -> UsageCounts {
+    UsageCounts {
+        input_tokens: Some(input),
+        output_tokens: Some(10_000),
+        requests: Some(1),
+        ..UsageCounts::default()
+    }
+}
+
+/// Pricing version 14: GPT-5.6 Cyber bills a prompt over 272k at 2x input and
+/// 1.5x output for the whole request, like the rest of GPT-5.6.
+#[test]
+fn gpt_5_6_cyber_bills_prompts_over_272k_at_the_long_context_tier() {
+    let table = embedded_pricing();
+    // The tier has no dates, so it applies on every day.
+    for timestamp in [
+        "2026-08-07T12:00:00Z",
+        "2026-11-23T12:00:00Z",
+        "2026-12-18T12:00:00Z",
+    ] {
+        let when = at(timestamp);
+        for (name, source) in [
+            ("gpt-5.6-cyber", "codex_api_pricing:gpt-5.6-cyber"),
+            ("gpt-5.6-cyber-high", "codex_api_pricing:gpt-5.6-cyber"),
+            ("openai/gpt-5.6-cyber", "codex_api_pricing:gpt-5.6-cyber"),
+            // The deprecated alias is billed as gpt-5.6-cyber, tier included.
+            (
+                "gpt-daybreak-red-latest",
+                "codex_api_pricing:gpt-daybreak-red-latest",
+            ),
+        ] {
+            for (usage, micro_usd, case) in [
+                // At the threshold: 272k * $12.50 + 10k * $75.
+                (one_request(272_000), 4_150_000, "272k prompt"),
+                // Over it: 272,001 * $25 + 10k * $112.50.
+                (one_request(272_001), 7_925_025, "272,001 prompt"),
+                // 300k * $25 + 10k * $112.50.
+                (one_request(300_000), 8_625_000, "300k prompt"),
+                // Cache writes and reads count toward the prompt and take the
+                // input multiplier: 100k * $25 + 100k * $31.25 (1.25x the
+                // long-context input rate) + 100k * $2.50 + 10k * $112.50.
+                (
+                    UsageCounts {
+                        input_tokens: Some(100_000),
+                        cache_creation_tokens: Some(100_000),
+                        cache_read_tokens: Some(100_000),
+                        output_tokens: Some(10_000),
+                        requests: Some(1),
+                        ..UsageCounts::default()
+                    },
+                    7_000_000,
+                    "300k prompt with cache",
+                ),
+                // An aggregate cannot be split by prompt size and keeps the
+                // base rates: 300k * $12.50 + 10k * $75.
+                (
+                    UsageCounts {
+                        requests: Some(2),
+                        ..one_request(300_000)
+                    },
+                    4_500_000,
+                    "two requests",
+                ),
+                (
+                    UsageCounts {
+                        requests: None,
+                        ..one_request(300_000)
+                    },
+                    4_500_000,
+                    "unknown request count",
+                ),
+            ] {
+                let cost = table.estimate_cost_at("codex", Some(&observed(name)), &usage, &when);
+                assert_eq!(
+                    cost.estimated_api_equivalent_micro_usd,
+                    Some(micro_usd),
+                    "{name} {case} at {timestamp}"
+                );
+                assert_eq!(
+                    cost.pricing_source.as_deref(),
+                    Some(source),
+                    "{name} {case} at {timestamp}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gpt_5_5_cyber_preview_has_no_long_context_tier() {
+    let table = embedded_pricing();
+    let when = at("2026-11-23T12:00:00Z");
+    // One known request with a 300k prompt keeps the base rates:
+    // 300k * $12.50 + 10k * $75.
+    for name in ["gpt-5.5-cyber-preview", "gpt-5.5-cyber"] {
+        let long =
+            table.estimate_cost_at("codex", Some(&observed(name)), &one_request(300_000), &when);
+        assert_eq!(
+            long.estimated_api_equivalent_micro_usd,
+            Some(4_500_000),
             "{name}"
         );
     }
