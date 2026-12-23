@@ -70,25 +70,43 @@ fn discovered(home: Option<&Path>, codex_home: Option<&str>) -> Vec<(String, Loc
 #[test]
 fn codex_home_is_the_only_discovery_source() {
     let listed = tempfile::tempdir().expect("listed");
-    let missing = listed.path().join("missing-home");
     let second = tempfile::tempdir().expect("second");
     let home = tempfile::tempdir().expect("home");
     std::fs::create_dir_all(home.path().join(".codex")).expect("default home");
 
-    // Spaces, an empty segment, a missing directory, and a repeat. The default
-    // `~/.codex` stays invisible while the variable is set.
+    // Spaces, an empty segment, and a repeat. The default `~/.codex` stays
+    // invisible while the variable is set.
     let config = format!(
-        " {listed} , , {missing} , {second} , {listed} ",
+        " {listed} , , {second} , {listed} ",
         listed = listed.path().display(),
-        missing = missing.display(),
         second = second.path().display(),
     );
     assert_eq!(
         discovered(Some(home.path()), Some(&config)),
         vec![
             (label(listed.path()), LocationOrigin::Env),
-            (label(&missing), LocationOrigin::Env),
             (label(second.path()), LocationOrigin::Env),
+        ]
+    );
+}
+
+#[test]
+fn codex_home_lists_a_missing_directory() {
+    // Current behaviour, not a settled choice: a `CODEX_HOME` entry is listed
+    // even when the directory does not exist. The default `~/.codex` branch
+    // skips a missing root, and `CLAUDE_CONFIG_DIR` skips a root without
+    // `projects`.
+    let listed = tempfile::tempdir().expect("listed");
+    let missing = listed.path().join("missing-home");
+    let home = tempfile::tempdir().expect("home");
+    std::fs::create_dir_all(home.path().join(".codex")).expect("default home");
+
+    let config = format!("{},{}", missing.display(), listed.path().display());
+    assert_eq!(
+        discovered(Some(home.path()), Some(&config)),
+        vec![
+            (label(&missing), LocationOrigin::Env),
+            (label(listed.path()), LocationOrigin::Env),
         ]
     );
 }
