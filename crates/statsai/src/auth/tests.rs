@@ -1642,10 +1642,45 @@ impl IsolatedSecretService {
         std::fs::read_to_string(&self.stderr_path).unwrap_or_default()
     }
 
+    /// Stops dbus-monitor once it has logged the child's calls.
+    ///
+    /// dbus-monitor writes each message when it reads it, so on a busy machine
+    /// it can still be behind when the child exits. The child got a reply to
+    /// each of its calls before it exited, so the bus had already copied those
+    /// calls to the monitor before the marker sent now. Once the marker is in
+    /// the log, so is every call the child waited on a reply for.
     fn finish(mut self) -> String {
+        use std::time::{Duration, Instant};
+
+        let marker = format!("statsai-monitor-drained-{}", std::process::id());
+        let sent = self.dbus_send(&[
+            "--session",
+            "--type=signal",
+            "/org/statsai/Test",
+            "org.statsai.Test.Drained",
+            &format!("string:{marker}"),
+        ]);
+        assert!(
+            sent.status.success(),
+            "send monitor drain marker failed: {}",
+            String::from_utf8_lossy(&sent.stderr)
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline
+            && !std::fs::read_to_string(&self.log_path)
+                .unwrap_or_default()
+                .contains(&marker)
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.monitor.kill();
         let _ = self.monitor.wait();
-        std::fs::read_to_string(&self.log_path).unwrap_or_default()
+        let log = std::fs::read_to_string(&self.log_path).unwrap_or_default();
+        assert!(
+            log.contains(&marker),
+            "dbus-monitor did not log the drain marker within 10s:\n{log}"
+        );
+        log
     }
 }
 
