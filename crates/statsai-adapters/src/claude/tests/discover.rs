@@ -1,14 +1,7 @@
 use super::*;
+use crate::tests::discovery_env_lock;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
-
-/// `discover` reads the process environment. Hold this for the whole read so
-/// these tests do not observe each other's variables.
-fn discovery_env_lock() -> &'static Mutex<()> {
-    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| Mutex::new(()))
-}
 
 struct SavedVar {
     key: &'static str,

@@ -1,5 +1,6 @@
 pub(crate) use super::*;
 
+mod discover;
 mod parse;
 mod preview;
 mod quota;

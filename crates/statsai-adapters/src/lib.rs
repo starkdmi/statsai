@@ -592,6 +592,14 @@ pub(crate) mod tests {
     use crate::codex::scan_codex_source;
     use statsai_core::normalize_git_remote;
     use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+
+    /// `discover` reads the process environment. Claude and Codex tests share
+    /// this lock so one provider cannot observe the other's variables.
+    pub(crate) fn discovery_env_lock() -> &'static Mutex<()> {
+        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| Mutex::new(()))
+    }
 
     pub(crate) fn options() -> ScanOptions {
         ScanOptions {
