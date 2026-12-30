@@ -101,3 +101,88 @@ fn session_rollups_lose_their_project_unless_projects_are_included() {
         }
     );
 }
+
+fn daily_report(
+    source: &statsai_core::SourceLocation,
+    start: chrono::DateTime<Utc>,
+    end: chrono::DateTime<Utc>,
+    record_id: &str,
+) -> UsageSummary {
+    let mut summary = test_store_summary(source, end, 70);
+    summary.summary_id = summary_id(&source.provider, &source.source_id, record_id);
+    summary.source.source_kind = SourceKind::Manual;
+    summary.metadata.summary_format = "manual_daily".to_string();
+    summary.period_start = Some(start);
+    summary.period_end = Some(end);
+    summary
+}
+
+#[test]
+fn daily_report_passthrough_holds_at_25_hours_and_stops_one_second_later() {
+    let source = statsai_core::SourceLocation::local_adapter(
+        "claude_code",
+        "test",
+        "0",
+        Path::new("/tmp/claude-25h-passthrough"),
+        LocationOrigin::Configured,
+    );
+    let start = Utc
+        .with_ymd_and_hms(2026, 11, 1, 7, 0, 0)
+        .single()
+        .expect("start");
+    let at_limit = start + chrono::Duration::hours(25);
+    let over_limit = at_limit + chrono::Duration::seconds(1);
+
+    assert!(
+        crate::sync_payload::is_http_rollup_passthrough_summary(&daily_report(
+            &source,
+            start,
+            at_limit,
+            "daily-25h"
+        )),
+        "a daily report of exactly 25 hours still covers one report day"
+    );
+    assert!(
+        !crate::sync_payload::is_http_rollup_passthrough_summary(&daily_report(
+            &source,
+            start,
+            over_limit,
+            "daily-25h-plus-1s"
+        )),
+        "one second past 25 hours is no longer a single daily report"
+    );
+}
+
+#[test]
+fn dst_spring_forward_daily_report_stays_within_the_25_hour_passthrough() {
+    let source = statsai_core::SourceLocation::local_adapter(
+        "claude_code",
+        "test",
+        "0",
+        Path::new("/tmp/claude-dst-spring-passthrough"),
+        LocationOrigin::Configured,
+    );
+    // US spring-forward 2026-03-08: local midnight to next local midnight is 23h.
+    let start = Utc
+        .with_ymd_and_hms(2026, 3, 8, 8, 0, 0)
+        .single()
+        .expect("start");
+    let end = Utc
+        .with_ymd_and_hms(2026, 3, 9, 6, 59, 59)
+        .single()
+        .expect("end");
+    assert_eq!(
+        end - start,
+        chrono::Duration::hours(23) - chrono::Duration::seconds(1)
+    );
+
+    assert!(
+        crate::sync_payload::is_http_rollup_passthrough_summary(&daily_report(
+            &source,
+            start,
+            end,
+            "daily-dst-spring"
+        )),
+        "a 23-hour DST day still fits the one-day passthrough window"
+    );
+}

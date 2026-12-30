@@ -793,3 +793,82 @@ fn a_daily_report_with_reversed_bounds_is_not_counted_as_pending() {
         .expect("pending counts");
     assert_eq!(counts.passthrough_summaries, 0);
 }
+
+fn pending_passthrough_summary(
+    source: &statsai_core::SourceLocation,
+    now: chrono::DateTime<Utc>,
+    record_id: &str,
+    total: u64,
+) -> UsageSummary {
+    let mut summary = test_store_summary(source, now, total);
+    summary.summary_id = summary_id(&source.provider, &source.source_id, record_id);
+    summary.source.source_kind = SourceKind::LocalAdapter;
+    summary.metadata.summary_format = "grok_build_session_summary".to_string();
+    summary.period_start = Some(now);
+    summary.period_end = Some(now);
+    summary
+}
+
+#[test]
+fn recording_the_same_summary_twice_is_idempotent() {
+    let store = Store::in_memory().expect("store");
+    let source = statsai_core::SourceLocation::local_adapter(
+        "grok_build",
+        "test",
+        "0",
+        Path::new("/tmp/grok-idempotent-summary-ack"),
+        LocationOrigin::Configured,
+    );
+    store.upsert_source(&source).expect("source");
+    let now = Utc
+        .with_ymd_and_hms(2026, 7, 4, 12, 0, 0)
+        .single()
+        .expect("now");
+    let target = "https://api.example.com/api/sync/batches";
+    let summary = pending_passthrough_summary(&source, now, "idempotent-summary", 70);
+    store.upsert_summary(&summary).expect("summary");
+
+    store
+        .record_summaries_synced("http", target, std::slice::from_ref(&summary))
+        .expect("first ack");
+    store
+        .record_summaries_synced("http", target, std::slice::from_ref(&summary))
+        .expect("retry ack");
+
+    let pending = store
+        .pending_summaries_for_sync("http", target, std::slice::from_ref(&summary))
+        .expect("pending after retry");
+    assert!(pending.is_empty(), "a retried acknowledgement stays synced");
+}
+
+#[test]
+fn recording_one_of_two_pending_summaries_leaves_the_other_pending() {
+    let store = Store::in_memory().expect("store");
+    let source = statsai_core::SourceLocation::local_adapter(
+        "grok_build",
+        "test",
+        "0",
+        Path::new("/tmp/grok-partial-summary-ack"),
+        LocationOrigin::Configured,
+    );
+    store.upsert_source(&source).expect("source");
+    let now = Utc
+        .with_ymd_and_hms(2026, 7, 4, 12, 0, 0)
+        .single()
+        .expect("now");
+    let target = "https://api.example.com/api/sync/batches";
+    let first = pending_passthrough_summary(&source, now, "partial-a", 10);
+    let second = pending_passthrough_summary(&source, now, "partial-b", 20);
+    store.upsert_summary(&first).expect("first");
+    store.upsert_summary(&second).expect("second");
+
+    store
+        .record_summaries_synced("http", target, std::slice::from_ref(&first))
+        .expect("ack first chunk");
+
+    let pending = store
+        .pending_summaries_for_sync("http", target, &[first, second.clone()])
+        .expect("pending after partial ack");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].summary_id, second.summary_id);
+}
