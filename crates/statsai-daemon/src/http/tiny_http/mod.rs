@@ -69,22 +69,18 @@
 //! the requested method (`GET`, `POST`, etc.) and url.
 //!
 //! To handle a request, you need to create a `Response` object. See the docs of this object for
-//! more infos. Here is an example of creating a `Response` from a file:
+//! more infos. Here is an example of creating a `Response` from a string:
 //!
 //! ```no_run
-//! # use std::fs::File;
-//! # use std::path::Path;
-//! let response = tiny_http::Response::from_file(File::open(&Path::new("image.png")).unwrap());
+//! let response = tiny_http::Response::from_string("ok");
 //! ```
 //!
 //! All that remains to do is call `request.respond()`:
 //!
 //! ```no_run
-//! # use std::fs::File;
-//! # use std::path::Path;
 //! # let server = tiny_http::Server::http("0.0.0.0:0").unwrap();
 //! # let request = server.recv().unwrap();
-//! # let response = tiny_http::Response::from_file(File::open(&Path::new("image.png")).unwrap());
+//! # let response = tiny_http::Response::from_string("ok");
 //! let _ = request.respond(response);
 //! ```
 #![forbid(unsafe_code)]
@@ -111,9 +107,8 @@ use util::MessagesQueue;
 
 pub use common::{HTTPVersion, Header, HeaderField, Method, StatusCode};
 pub use connection::{ConfigListenAddr, ListenAddr, Listener};
-pub use request::{ReadWrite, Request};
-pub use response::{Response, ResponseBox};
-pub use test::TestRequest;
+pub use request::Request;
+pub use response::Response;
 
 mod client;
 mod common;
@@ -121,7 +116,6 @@ mod connection;
 mod deadline;
 mod request;
 mod response;
-mod test;
 mod util;
 
 /// The main class of this library.
@@ -201,38 +195,12 @@ impl Server {
         )
     }
 
-    #[cfg(unix)]
-    #[inline]
-    /// Shortcut for a UNIX socket server at a specific path
-    pub fn http_unix(
-        path: &std::path::Path,
-    ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
-        Server::new(ServerConfig {
-            addr: ConfigListenAddr::unix_from_path(path),
-        })
-    }
-
-    /// Builds a new server that listens on the specified address.
-    pub fn new(config: ServerConfig) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
-        Self::new_with_limits(config, crate::http::limits::HttpLimits::default())
-    }
-
     pub fn new_with_limits(
         config: ServerConfig,
         limits: crate::http::limits::HttpLimits,
     ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
         let listener = config.addr.bind()?;
         Self::from_listener_with_limits(listener, limits)
-    }
-
-    /// Builds a new server using the specified TCP listener.
-    ///
-    /// This is useful if you've constructed TcpListener using some less usual method
-    /// such as from systemd. For other cases, you probably want the `new()` function.
-    pub fn from_listener<L: Into<Listener>>(
-        listener: L,
-    ) -> Result<Server, Box<dyn Error + Send + Sync + 'static>> {
-        Self::from_listener_with_limits(listener, crate::http::limits::HttpLimits::default())
     }
 
     pub fn from_listener_with_limits<L: Into<Listener>>(
