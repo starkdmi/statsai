@@ -857,3 +857,150 @@ fn local_auth_subscriptions_do_not_disable_the_subscription_mirror_check() {
         "rows beyond the retirement allowance are still reported"
     );
 }
+
+/// A synced device whose local totals are non-zero and whose pending counts
+/// are zero: the case where treating a missing remote count as 0 would report
+/// a gap.
+fn synced_nonzero_local_verify() -> SyncLocalVerify {
+    let store = Store::in_memory().expect("store");
+    let source = SourceLocation::local_adapter(
+        "codex",
+        "test",
+        "0",
+        Path::new("/tmp/codex-null-mirror-counts"),
+        LocationOrigin::Configured,
+    );
+    store.upsert_source(&source).expect("source");
+
+    let now = Utc
+        .with_ymd_and_hms(2026, 6, 1, 12, 0, 0)
+        .single()
+        .expect("now");
+    let account = ProviderAccount {
+        schema_version: PROVIDER_ACCOUNT_SCHEMA_VERSION.to_string(),
+        provider_account_id: provider_account_id("codex", "personal"),
+        provider: "codex".to_string(),
+        identity_source: IdentitySource::ManualHint,
+        provider_user_id: None,
+        provider_user_id_hash: None,
+        email: None,
+        email_hash: None,
+        org_id_hash: None,
+        account_label: Some("personal".to_string()),
+        plan_name: Some("Pro".to_string()),
+        confidence: Confidence::High,
+        verified_at: None,
+        created_at: now,
+        updated_at: now,
+    };
+    store.upsert_account(&account).expect("account");
+
+    let target = "https://api.example.com/api/sync/batches".to_string();
+    store
+        .record_sources_synced("http", &target, &[sanitize_source_for_sync(source.clone())])
+        .expect("record sources");
+    store
+        .record_accounts_synced(
+            "http",
+            &target,
+            &[sanitize_account_for_sync(account.clone())],
+        )
+        .expect("record accounts");
+
+    let local = sync_local_verify(&store, "http", &target, None, false).expect("local verify");
+    assert_eq!(local.total_sources, 1);
+    assert_eq!(local.pending_sources, 0);
+    assert_eq!(local.total_accounts, 1);
+    assert_eq!(local.pending_accounts, 0);
+    local
+}
+
+#[test]
+fn null_mirror_counts_skip_the_remote_metadata_comparison() {
+    let local = synced_nonzero_local_verify();
+    assert_eq!(
+        remote_metadata_gap_reason(
+            &json!({
+                "mirrorCounts": {
+                    "sources": null,
+                    "accounts": null,
+                    "source_account_assignments": null,
+                    "subscriptions": null
+                }
+            }),
+            &local
+        ),
+        None,
+        "null counts skip the comparison"
+    );
+}
+
+#[test]
+fn one_null_mirror_count_does_not_hide_numeric_mismatches() {
+    let local = synced_nonzero_local_verify();
+    assert_eq!(
+        remote_metadata_gap_reason(
+            &json!({
+                "mirrorCounts": {
+                    "sources": null,
+                    "accounts": 0,
+                    "source_account_assignments": 1,
+                    "subscriptions": 1
+                }
+            }),
+            &local
+        )
+        .as_deref(),
+        Some("accounts 0!=1, source_account_assignments 1!=0, subscriptions 1!=0"),
+        "a null count is skipped; numeric counts that disagree still report"
+    );
+}
+
+#[test]
+fn missing_mirror_count_keys_skip_the_remote_metadata_comparison() {
+    let local = synced_nonzero_local_verify();
+    assert_eq!(
+        remote_metadata_gap_reason(&json!({ "mirrorCounts": {} }), &local),
+        None,
+        "omitted count keys are skipped like null counts"
+    );
+    assert_eq!(
+        remote_metadata_gap_reason(&json!({}), &local),
+        None,
+        "a missing mirrorCounts object skips every comparison"
+    );
+}
+
+#[test]
+fn pending_local_metadata_skips_the_remote_mirror_comparison() {
+    let store = Store::in_memory().expect("store");
+    let source = SourceLocation::local_adapter(
+        "codex",
+        "test",
+        "0",
+        Path::new("/tmp/codex-pending-mirror-counts"),
+        LocationOrigin::Configured,
+    );
+    store.upsert_source(&source).expect("source");
+
+    let target = "https://api.example.com/api/sync/batches".to_string();
+    let local = sync_local_verify(&store, "http", &target, None, false).expect("local verify");
+    assert_eq!(local.total_sources, 1);
+    assert!(local.pending_sources > 0);
+
+    assert_eq!(
+        remote_metadata_gap_reason(
+            &json!({
+                "mirrorCounts": {
+                    "sources": 0,
+                    "accounts": 0,
+                    "source_account_assignments": 0,
+                    "subscriptions": 0
+                }
+            }),
+            &local
+        ),
+        None,
+        "a source that has not been uploaded yet is not a lost mirror"
+    );
+}

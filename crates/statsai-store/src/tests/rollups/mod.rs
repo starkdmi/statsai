@@ -282,3 +282,110 @@ fn menu_usage_totals_by_provider_uses_fast_rollups_and_reportable_summaries() {
         }
     );
 }
+
+#[test]
+fn events_across_utc_midnight_build_separate_daily_rollups() {
+    let store = Store::in_memory().expect("store");
+    let source = SourceLocation::local_adapter(
+        "codex",
+        "test",
+        "0",
+        Path::new("/tmp/codex-utc-midnight-rollups"),
+        LocationOrigin::Configured,
+    );
+    store.upsert_source(&source).expect("source");
+
+    let before = Utc
+        .with_ymd_and_hms(2026, 5, 28, 23, 59, 59)
+        .single()
+        .expect("before midnight");
+    let after = Utc
+        .with_ymd_and_hms(2026, 5, 29, 0, 0, 0)
+        .single()
+        .expect("midnight");
+    let mut first = test_store_event(&source, before, "before-midnight");
+    first.usage.total_tokens = Some(10);
+    let mut second = test_store_event(&source, after, "at-midnight");
+    second.usage.total_tokens = Some(20);
+
+    assert!(store.insert_event(&first).expect("insert before"));
+    assert!(store.insert_event(&second).expect("insert after"));
+
+    let mut dirty = store.dirty_sync_rollup_summaries().expect("dirty rollups");
+    dirty.sort_by_key(|summary| summary.period_start);
+    assert_eq!(dirty.len(), 2, "UTC midnight splits the daily buckets");
+    assert_eq!(
+        dirty[0]
+            .period_start
+            .expect("first start")
+            .date_naive()
+            .to_string(),
+        "2026-05-28"
+    );
+    assert_eq!(dirty[0].usage.total_tokens, Some(10));
+    assert_eq!(
+        dirty[1]
+            .period_start
+            .expect("second start")
+            .date_naive()
+            .to_string(),
+        "2026-05-29"
+    );
+    assert_eq!(dirty[1].usage.total_tokens, Some(20));
+}
+
+#[test]
+fn duplicate_event_insert_does_not_double_the_daily_rollup() {
+    let store = Store::in_memory().expect("store");
+    let source = SourceLocation::local_adapter(
+        "codex",
+        "test",
+        "0",
+        Path::new("/tmp/codex-duplicate-rollup"),
+        LocationOrigin::Configured,
+    );
+    store.upsert_source(&source).expect("source");
+    let now = Utc
+        .with_ymd_and_hms(2026, 5, 28, 9, 0, 0)
+        .single()
+        .expect("now");
+    let event = test_store_event(&source, now, "dup-record");
+
+    assert!(store.insert_event(&event).expect("insert"));
+    assert!(!store.insert_event(&event).expect("duplicate"));
+
+    let dirty = store.dirty_sync_rollup_summaries().expect("dirty rollups");
+    assert_eq!(dirty.len(), 1);
+    assert_eq!(dirty[0].usage.total_tokens, Some(15));
+    assert_eq!(dirty[0].usage.requests, Some(1));
+}
+
+#[test]
+fn a_future_utc_day_event_rolls_up_on_that_day() {
+    let store = Store::in_memory().expect("store");
+    let source = SourceLocation::local_adapter(
+        "codex",
+        "test",
+        "0",
+        Path::new("/tmp/codex-future-day-rollup"),
+        LocationOrigin::Configured,
+    );
+    store.upsert_source(&source).expect("source");
+    let future = Utc
+        .with_ymd_and_hms(2027, 1, 1, 0, 0, 0)
+        .single()
+        .expect("future");
+    let event = test_store_event(&source, future, "future-record");
+    assert!(store.insert_event(&event).expect("insert"));
+
+    let dirty = store.dirty_sync_rollup_summaries().expect("dirty rollups");
+    assert_eq!(dirty.len(), 1);
+    assert_eq!(
+        dirty[0]
+            .period_start
+            .expect("period start")
+            .date_naive()
+            .to_string(),
+        "2027-01-01"
+    );
+}
