@@ -1,5 +1,5 @@
 use super::*;
-use chrono::Utc;
+use chrono::{TimeZone, Utc};
 use statsai_core::{
     ArchiveCompleteness, ArchiveContentKind, ArchiveContentPart, ArchiveConversation, ArchiveItem,
     ArchiveItemKind, ArchiveRole, ProjectInfo, SourceId, ARCHIVE_CONVERSATION_SCHEMA_VERSION,
@@ -680,5 +680,278 @@ fn observations_count_pre_merge_detector_overlap() {
             (DetectorKind::OpenAiPrivacyFilter, 1),
             (DetectorKind::Kingfisher, 1),
         ])
+    );
+}
+
+struct NeedleDetector {
+    needle: &'static str,
+    category: PrivacyCategory,
+}
+
+impl PrivacyDetector for NeedleDetector {
+    fn metadata(&self) -> DetectorMetadata {
+        DetectorMetadata {
+            kind: DetectorKind::OpenAiPrivacyFilter,
+            implementation_version: "test".to_string(),
+            model_revision: Some("test".to_string()),
+            offline: true,
+        }
+    }
+
+    fn detect_batch(&mut self, texts: &[&str]) -> Result<Vec<Vec<DetectedSpan>>, PrivacyError> {
+        Ok(texts
+            .iter()
+            .map(|text| {
+                text.find(self.needle)
+                    .map(|start| {
+                        vec![DetectedSpan {
+                            start,
+                            end: start + self.needle.len(),
+                            category: self.category,
+                            detector: DetectorKind::OpenAiPrivacyFilter,
+                            confidence: None,
+                        }]
+                    })
+                    .unwrap_or_default()
+            })
+            .collect())
+    }
+}
+
+fn timestamp(day: u32, hour: u32, minute: u32, second: u32) -> chrono::DateTime<Utc> {
+    Utc.with_ymd_and_hms(2026, 1, day, hour, minute, second)
+        .single()
+        .expect("timestamp")
+}
+
+fn base_conversation() -> ArchiveConversation {
+    ArchiveConversation {
+        schema_version: ARCHIVE_CONVERSATION_SCHEMA_VERSION.to_string(),
+        conversation_id: "raw-conversation-id".to_string(),
+        provider: "codex".to_string(),
+        source_id: SourceId("raw-source-id".to_string()),
+        native_conversation_id: "native-id".to_string(),
+        title: Some("plain title".to_string()),
+        project: None,
+        started_at: Some(timestamp(2, 12, 34, 56)),
+        updated_at: Some(timestamp(3, 1, 2, 3)),
+        completeness: ArchiveCompleteness::Complete,
+        missing_content_count: 0,
+        missing_content_scope_id: None,
+        discarded_source_record_ids: Vec::new(),
+        superseded_conversation_ids: Vec::new(),
+        items: vec![ArchiveItem {
+            item_id: "raw-item-id".to_string(),
+            native_item_id: Some("native-item".to_string()),
+            source_record_id: Some("source-record".to_string()),
+            ordinal: 0,
+            kind: ArchiveItemKind::Message,
+            role: Some(ArchiveRole::User),
+            created_at: Some(timestamp(4, 8, 9, 10)),
+            model: None,
+            tool_name: None,
+            tool_call_id: None,
+            status: None,
+            usage: None,
+            parts_authoritative: true,
+            parts: vec![ArchiveContentPart::text(
+                "raw-content-id".to_string(),
+                0,
+                ArchiveContentKind::Text,
+                "plain body".to_string(),
+            )],
+        }],
+    }
+}
+
+#[test]
+fn filtered_payload_keeps_utc_day_and_omits_exact_timestamps_and_binary_hashes() {
+    let mut conversation = base_conversation();
+    let mut binary = ArchiveContentPart::binary(
+        "binary-id".to_string(),
+        1,
+        ArchiveContentKind::Image,
+        Some("image/png".to_string()),
+        Some("attachment.png".to_string()),
+        "c2VjcmV0".to_string(),
+    )
+    .expect("valid base64");
+    binary.content_hash = "binary-hash-private".to_string();
+    conversation.items[0].parts.push(binary);
+
+    let mut detectors = PrivacyDetectorSet::default();
+    let result = filter_archive_conversation(
+        &conversation,
+        "dataset-key".to_string(),
+        &mut detectors,
+        |_, _| Ok(1),
+    )
+    .expect("filter archive");
+    let payload = serde_json::to_string(&result.conversation).expect("payload");
+
+    assert_eq!(result.conversation.day.as_deref(), Some("2026-01-02"));
+    assert_eq!(result.conversation.items[0]["day"], "2026-01-04");
+    assert!(payload.contains("attachment.png"));
+    for forbidden in [
+        "12:34:56",
+        "01:02:03",
+        "08:09:10",
+        "binary-hash-private",
+        "c2VjcmV0",
+        "raw-conversation-id",
+        "raw-source-id",
+        "native-id",
+    ] {
+        assert!(!payload.contains(forbidden), "payload contains {forbidden}");
+    }
+}
+
+#[test]
+fn day_prefers_started_at_and_falls_back_to_updated_at() {
+    let mut detectors = PrivacyDetectorSet::default();
+    let started = filter_archive_conversation(
+        &base_conversation(),
+        "dataset-key".to_string(),
+        &mut detectors,
+        |_, _| Ok(1),
+    )
+    .expect("filter started day");
+    assert_eq!(started.conversation.day.as_deref(), Some("2026-01-02"));
+
+    let mut updated_only = base_conversation();
+    updated_only.started_at = None;
+    let fallback = filter_archive_conversation(
+        &updated_only,
+        "dataset-key".to_string(),
+        &mut detectors,
+        |_, _| Ok(1),
+    )
+    .expect("filter updated day");
+    assert_eq!(fallback.conversation.day.as_deref(), Some("2026-01-03"));
+}
+
+#[test]
+fn whitespace_only_project_fields_are_not_pseudonymized() {
+    let mut conversation = base_conversation();
+    conversation.project = Some(ProjectInfo {
+        project_id: "project-id".to_string(),
+        project_label: Some("   ".to_string()),
+        repo_remote_hash: None,
+        repo_label: Some("statsai".to_string()),
+        branch_hash: None,
+        branch_label: Some("".to_string()),
+        path_hash: None,
+        path_label: Some("/tmp/statsai".to_string()),
+    });
+    let mut detectors = PrivacyDetectorSet::default();
+    let result = filter_archive_conversation(
+        &conversation,
+        "dataset-key".to_string(),
+        &mut detectors,
+        |_, _| Ok(1),
+    )
+    .expect("filter project metadata");
+    let project = result.conversation.project.expect("filtered project");
+
+    assert_eq!(project["name"], "   ");
+    assert_eq!(project["branch"], "");
+    assert_eq!(project["repository"], "[REPOSITORY_000001]");
+    assert_eq!(project["path"], "[PATH_000001]");
+}
+
+#[test]
+fn attachment_names_and_external_uris_are_filtered() {
+    let mut conversation = base_conversation();
+    conversation.items[0].parts[0].name = Some("person@example.com".to_string());
+    conversation.items[0].parts[0].external_uri =
+        Some("https://cdn.example.test/person@example.com".to_string());
+    let mut detectors = PrivacyDetectorSet::new(vec![Box::new(EmailDetector)]);
+    let result = filter_archive_conversation(
+        &conversation,
+        "dataset-key".to_string(),
+        &mut detectors,
+        |_, _| Ok(1),
+    )
+    .expect("filter attachment metadata");
+    let part = &result.conversation.items[0]["parts"][0];
+
+    assert_eq!(part["name"], "[EMAIL_000001]");
+    assert_eq!(
+        part["external_uri"],
+        "https://cdn.example.test/[EMAIL_000001]"
+    );
+    assert!(!serde_json::to_string(&result.conversation)
+        .expect("payload")
+        .contains("person@example.com"));
+}
+
+#[test]
+fn schema_fields_are_not_scanned_as_private_text() {
+    let conversation = base_conversation();
+    let mut detectors = PrivacyDetectorSet::new(vec![Box::new(NeedleDetector {
+        needle: "codex",
+        category: PrivacyCategory::Person,
+    })]);
+    let result = filter_archive_conversation(
+        &conversation,
+        "dataset-key".to_string(),
+        &mut detectors,
+        |_, _| Ok(1),
+    )
+    .expect("filter schema fields");
+
+    assert_eq!(result.conversation.provider, "codex");
+    assert_eq!(
+        result.conversation.schema_version,
+        FILTERED_CONVERSATION_SCHEMA_VERSION
+    );
+    assert!(result.findings.is_empty());
+}
+
+#[test]
+fn empty_tool_call_id_is_not_treated_as_authoritative() {
+    let conversation = tool_conversation_with_id("codex", "", "plain call", "plain result");
+    let mut detectors = PrivacyDetectorSet::default();
+    let result = filter_archive_conversation(
+        &conversation,
+        "dataset-key".to_string(),
+        &mut detectors,
+        |_, _| panic!("empty tool ids must not be aliased"),
+    )
+    .expect("filter empty tool id");
+
+    assert_eq!(result.conversation.items[0]["tool_call_id"], "");
+    assert_eq!(
+        result.conversation.items[0]["parts"][0]["text"],
+        "plain call"
+    );
+    assert!(result.findings.is_empty());
+}
+
+#[test]
+fn message_text_does_not_rewrite_a_tool_call_id() {
+    let mut conversation = base_conversation();
+    conversation.items[0].tool_call_id = Some("call-private".to_string());
+    conversation.items[0].parts[0].text = Some("see call-private here".to_string());
+    let mut detectors = PrivacyDetectorSet::default();
+    let result = filter_archive_conversation(
+        &conversation,
+        "dataset-key".to_string(),
+        &mut detectors,
+        |category, value| {
+            assert_eq!(category, PrivacyCategory::ToolCallId);
+            assert_eq!(value, "call-private");
+            Ok(4)
+        },
+    )
+    .expect("filter message tool id field");
+
+    assert_eq!(
+        result.conversation.items[0]["tool_call_id"],
+        "[TOOL_CALL_000004]"
+    );
+    assert_eq!(
+        result.conversation.items[0]["parts"][0]["text"],
+        "see call-private here"
     );
 }
