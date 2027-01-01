@@ -140,6 +140,26 @@ fn normalizes_sonnet_and_haiku_5_5_without_collapsing_into_older_models() {
 }
 
 #[test]
+fn normalizes_opus_and_sonnet_5_6_without_collapsing_into_5_5_or_5() {
+    for (raw, expected) in [
+        ("claude-opus-5-6", "claude-opus-5-6"),
+        ("claude-opus-5.6", "claude-opus-5-6"),
+        ("claude-5.6-opus", "claude-opus-5-6"),
+        ("anthropic/claude-opus-5-6-thinking", "claude-opus-5-6"),
+        ("claude-sonnet-5-6", "claude-sonnet-5-6"),
+        ("claude-sonnet-5.6", "claude-sonnet-5-6"),
+        ("claude-5.6-sonnet", "claude-sonnet-5-6"),
+        ("openrouter/claude-sonnet-5-6-thinking", "claude-sonnet-5-6"),
+        ("claude-opus-5-5", "claude-opus-5-5"),
+        ("claude-opus-5", "claude-opus-5"),
+        ("claude-sonnet-5-5", "claude-sonnet-5-5"),
+        ("claude-sonnet-5", "claude-sonnet-5"),
+    ] {
+        assert_eq!(normalize_model_name(raw), expected, "{raw}");
+    }
+}
+
+#[test]
 fn normalizes_gpt_6_1_sol_without_collapsing_into_gpt_6_sol() {
     assert_eq!(normalize_model_name("gpt-6.1-sol"), "gpt-6.1-sol");
     assert_eq!(normalize_model_name("GPT-6.1-Sol"), "gpt-6.1-sol");

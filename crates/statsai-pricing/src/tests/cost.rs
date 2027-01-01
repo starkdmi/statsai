@@ -1497,6 +1497,53 @@ fn opus_5_5_prices_both_cache_write_lifetimes_without_long_context_surcharge() {
 }
 
 #[test]
+fn opus_5_6_and_sonnet_5_6_are_priced_at_their_own_rates_not_as_opus_5_and_sonnet_5() {
+    let usage = UsageCounts {
+        input_tokens: Some(300_000),
+        cache_creation_tokens: Some(200_000),
+        cache_creation_5m_tokens: Some(100_000),
+        cache_creation_1h_tokens: Some(100_000),
+        cache_read_tokens: Some(400_000),
+        output_tokens: Some(10_000),
+        requests: Some(1),
+        ..UsageCounts::default()
+    };
+    let at = parse_utc("2026-12-28T12:00:00Z");
+
+    // $4 input, $5 5-minute write, $8 1-hour write, $0.20 cache read, $20 output.
+    let opus = test_model("claude-opus-5-6");
+    let standard = estimate_cost_at("claude_code", Some(&opus), &usage, &at);
+    let fast = estimate_cost_at(
+        "claude_code",
+        Some(&statsai_core::ModelInfo {
+            speed: Some("fast".to_string()),
+            ..opus
+        }),
+        &usage,
+        &at,
+    );
+    assert_eq!(standard.estimated_api_equivalent_micro_usd, Some(2_780_000));
+    assert_eq!(
+        standard.pricing_source.as_deref(),
+        Some("claude_code_api_pricing:claude-opus-5-6")
+    );
+    assert_eq!(fast.estimated_api_equivalent_micro_usd, Some(5_560_000));
+    assert_eq!(
+        fast.pricing_source.as_deref(),
+        Some("claude_code_api_pricing:claude-opus-5-6:fast")
+    );
+
+    // $2 input, $2.50 5-minute write, $4 1-hour write, $0.10 cache read, $10 output.
+    let sonnet = test_model("claude-sonnet-5-6");
+    let sonnet = estimate_cost_at("claude_code", Some(&sonnet), &usage, &at);
+    assert_eq!(sonnet.estimated_api_equivalent_micro_usd, Some(1_390_000));
+    assert_eq!(
+        sonnet.pricing_source.as_deref(),
+        Some("claude_code_api_pricing:claude-sonnet-5-6")
+    );
+}
+
+#[test]
 fn gpt_6_sol_6_1_sol_and_luna_reprice_entire_request_above_272k() {
     let at = parse_utc("2026-09-22T12:00:00Z");
     for (name, short_cost, long_cost, fast_long_cost) in [
