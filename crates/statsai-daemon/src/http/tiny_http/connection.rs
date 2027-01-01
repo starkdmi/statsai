@@ -1,11 +1,8 @@
 //! Abstractions of Tcp and Unix socket types
 
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net as unix_net;
-use std::{
-    net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
-    path::PathBuf,
-};
 
 /// Unified listener. Either a [`TcpListener`] or [`std::os::unix::net::UnixListener`]
 pub enum Listener {
@@ -149,11 +146,6 @@ impl ConfigListenAddr {
         addrs.to_socket_addrs().map(|it| Self::IP(it.collect()))
     }
 
-    #[cfg(unix)]
-    pub fn unix_from_path<P: Into<PathBuf>>(path: P) -> Self {
-        Self::Unix(path.into())
-    }
-
     pub(crate) fn bind(&self) -> std::io::Result<Listener> {
         match self {
             Self::IP(a) => TcpListener::bind(a.as_slice()).map(Listener::from),
@@ -177,21 +169,6 @@ impl ListenAddr {
             #[cfg(unix)]
             Self::Unix(_) => None,
         }
-    }
-
-    /// Gets the Unix socket address.
-    ///
-    /// This is also available on non-Unix platforms, for ease of use, but always returns `None`.
-    #[cfg(unix)]
-    pub fn to_unix(self) -> Option<unix_net::SocketAddr> {
-        match self {
-            Self::IP(_) => None,
-            Self::Unix(s) => Some(s),
-        }
-    }
-    #[cfg(not(unix))]
-    pub fn to_unix(self) -> Option<SocketAddr> {
-        None
     }
 }
 impl From<SocketAddr> for ListenAddr {
