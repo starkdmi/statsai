@@ -3,9 +3,8 @@
 //! splits, fast-mode detection, unknown models, and reversed Cursor names.
 
 use super::*;
-use crate::catalog::pricing_for_model_on;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
-use serde_json::Value;
+use serde_json::{json, Value};
 use statsai_core::{Confidence, ModelInfo, UsageCounts};
 
 fn day(year: i32, month: u32, date: u32) -> NaiveDate {
@@ -81,8 +80,25 @@ fn period_from(period: &Value) -> Option<NaiveDate> {
         .map(|from| NaiveDate::parse_from_str(from, "%Y-%m-%d").expect("period date"))
 }
 
+fn period_rates(period: &Value) -> (f64, f64, f64, f64) {
+    let rate = |field: &str| period[field].as_f64().expect("rate");
+    (
+        rate("input"),
+        rate("cache_write"),
+        rate("cache_read"),
+        rate("output"),
+    )
+}
+
+/// What [`million_of_each`] costs at a period's rates.
+fn period_micro_usd(period: &Value) -> Option<i64> {
+    let (input, cache_write, cache_read, output) = period_rates(period);
+    Some(((input + cache_write + cache_read + output) * 1_000_000.0).round() as i64)
+}
+
 /// Every dated `from` in the embedded file: the UTC day before keeps the
-/// previous rates, and the start day itself uses the new ones.
+/// previous rates, and the start day itself uses the new ones. Both sides are
+/// read from the file, so a price update can add, move or repoint a period.
 #[test]
 fn every_dated_price_change_applies_on_its_utc_day() {
     let file: Value =
@@ -92,38 +108,33 @@ fn every_dated_price_change_applies_on_its_utc_day() {
     let mut dated = 0usize;
 
     for (name, entry) in file["models"].as_object().expect("models") {
-        for period in entry["prices"].as_array().expect("prices") {
-            let Some(from) = period_from(period) else {
-                continue;
-            };
+        for periods in entry["prices"].as_array().expect("prices").windows(2) {
+            let (previous, period) = (&periods[0], &periods[1]);
+            let from = period_from(period).expect("only the first period is undated");
             dated += 1;
             let before = from - Duration::days(1);
-            let previous = table
-                .pricing_for_model_on(name, before)
-                .unwrap_or_else(|| panic!("{name} priced on {before}"));
-            let on = table
-                .pricing_for_model_on(name, from)
-                .unwrap_or_else(|| panic!("{name} priced on {from}"));
-            assert_ne!(
-                rates_tuple(previous),
-                rates_tuple(on),
-                "{name} rates must change on {from}"
-            );
-            assert_eq!(
-                rates_tuple(on),
-                (
-                    period["input"].as_f64().expect("input"),
-                    period["cache_write"].as_f64().expect("cache_write"),
-                    period["cache_read"].as_f64().expect("cache_read"),
-                    period["output"].as_f64().expect("output"),
-                ),
-                "{name} on {from}"
-            );
+            for (date, expected) in [(before, previous), (from, period)] {
+                let rates = table
+                    .pricing_for_model_on(name, date)
+                    .unwrap_or_else(|| panic!("{name} priced on {date}"));
+                assert_eq!(
+                    rates_tuple(rates),
+                    period_rates(expected),
+                    "{name} on {date}"
+                );
+            }
 
             let observed = model(name);
-            let before_cost = micro_usd("test", &observed, &usage, last_second(before));
-            let on_cost = micro_usd("test", &observed, &usage, midnight(from));
-            assert_ne!(before_cost, on_cost, "{name} cost must change on {from}");
+            assert_eq!(
+                micro_usd("test", &observed, &usage, last_second(before)),
+                period_micro_usd(previous),
+                "{name} cost on {before}"
+            );
+            assert_eq!(
+                micro_usd("test", &observed, &usage, midnight(from)),
+                period_micro_usd(period),
+                "{name} cost on {from}"
+            );
             assert!(
                 pricing_changes_between(name, before, from),
                 "{name} {before}..{from}"
@@ -135,18 +146,21 @@ fn every_dated_price_change_applies_on_its_utc_day() {
         }
 
         if let Some(fast_prices) = entry["fast"]["prices"].as_array() {
-            for period in fast_prices {
-                let Some(from) = period_from(period) else {
-                    continue;
-                };
+            for periods in fast_prices.windows(2) {
+                let (previous, period) = (&periods[0], &periods[1]);
+                let from = period_from(period).expect("only the first period is undated");
                 dated += 1;
                 let before = from - Duration::days(1);
                 let fast = with_speed(name, "fast");
-                let before_cost = micro_usd("test", &fast, &usage, last_second(before));
-                let on_cost = micro_usd("test", &fast, &usage, midnight(from));
-                assert_ne!(
-                    before_cost, on_cost,
-                    "{name} fast cost must change on {from}"
+                assert_eq!(
+                    micro_usd("test", &fast, &usage, last_second(before)),
+                    period_micro_usd(previous),
+                    "{name} fast cost on {before}"
+                );
+                assert_eq!(
+                    micro_usd("test", &fast, &usage, midnight(from)),
+                    period_micro_usd(period),
+                    "{name} fast cost on {from}"
                 );
             }
         }
@@ -178,11 +192,13 @@ fn every_dated_price_change_applies_on_its_utc_day() {
                 table.pricing_for_model_on(target, from),
                 "{name} on {from} prices as {target}"
             );
-            assert_ne!(
-                table.pricing_for_model_on(name, before),
-                table.pricing_for_model_on(name, from),
-                "{name} equivalent must change on {from}"
-            );
+            // Rates can match across a repoint; the model that supplies them cannot.
+            for (date, expected) in [(before, previous_target), (from, target)] {
+                let (priced_as, _) = table
+                    .priced_entry(name, date)
+                    .unwrap_or_else(|| panic!("{name} priced on {date}"));
+                assert_eq!(priced_as, expected, "{name} on {date}");
+            }
             assert!(pricing_changes_between(name, before, from), "{name}");
         }
     }
@@ -193,8 +209,8 @@ fn every_dated_price_change_applies_on_its_utc_day() {
     );
 }
 
-/// Gemini introductory and cache-write dates that existing catalog-day tests
-/// never leave.
+/// Gemini introductory prices that existing catalog-day tests never leave. Only
+/// periods that have started belong here: a future one can still be corrected.
 #[test]
 fn gemini_dated_changes_price_the_day_before_and_the_day_of() {
     let usage = million_of_each();
@@ -223,22 +239,6 @@ fn gemini_dated_changes_price_the_day_before_and_the_day_of() {
             5_325_000,
             10_650_000,
         ),
-        // Neon and Hydrogen keep input, cache read and output; cache writes
-        // rise from the input rate to Google's published cache-write rate.
-        (
-            "gemini-4-neon",
-            day(2027, 1, 11),
-            day(2027, 1, 12),
-            21_150_000,
-            21_900_000,
-        ),
-        (
-            "gemini-4-hydrogen",
-            day(2027, 1, 11),
-            day(2027, 1, 12),
-            10_575_000,
-            10_950_000,
-        ),
     ] {
         let observed = model(name);
         assert_eq!(
@@ -253,10 +253,52 @@ fn gemini_dated_changes_price_the_day_before_and_the_day_of() {
         );
         assert!(pricing_changes_between(name, before_day, on_day), "{name}");
         assert!(
-            !pricing_changes_between(name, on_day, on_day + Duration::days(1)),
+            !pricing_changes_between(name, before_day - Duration::days(1), before_day),
             "{name}"
         );
     }
+}
+
+/// A change to the cache-write rate alone is still a price change, and the day
+/// after it is not another one.
+#[test]
+fn a_cache_write_only_change_prices_the_day_before_and_the_day_of() {
+    let table = PricingTable::parse(
+        &json!({
+            "format": 1,
+            "version": 1,
+            "catalog": "test:2026-01-01",
+            "models": {
+                "model-a": {
+                    "prices": [
+                        { "from": null, "input": 3, "cache_write": 3, "cache_read": 0.15, "output": 15 },
+                        { "from": "2026-03-12", "input": 3, "cache_write": 3.75, "cache_read": 0.15, "output": 15 }
+                    ]
+                }
+            },
+            "equivalents": {},
+            "names": {},
+            "patterns": [],
+            "reversed": {}
+        })
+        .to_string(),
+    )
+    .expect("valid pricing file");
+    let usage = million_of_each();
+    let observed = model("model-a");
+    let before = day(2026, 3, 11);
+    let from = day(2026, 3, 12);
+    let cost_at = |at: DateTime<Utc>| {
+        table
+            .estimate_cost_at("test", Some(&observed), &usage, &at)
+            .estimated_api_equivalent_micro_usd
+    };
+
+    // input + cache write + cache read + output, 1M of each.
+    assert_eq!(cost_at(last_second(before)), Some(21_150_000));
+    assert_eq!(cost_at(midnight(from)), Some(21_900_000));
+    assert!(table.pricing_changes_between("model-a", before, from));
+    assert!(!table.pricing_changes_between("model-a", from, from + Duration::days(1)));
 }
 
 #[test]
@@ -513,11 +555,11 @@ fn an_unknown_observed_name_falls_through_to_the_provider_model_id() {
     );
 }
 
+/// A model with no price of its own must not borrow a sibling's. The prices
+/// come out of a copy of the file, so this holds after one of them is priced.
 #[test]
-fn unknown_and_intentionally_unpriced_models_return_unknown_cost() {
-    let usage = million_of_each();
-    let at = midnight(day(2026, 11, 18));
-    for name in [
+fn unknown_and_unpriced_models_return_unknown_cost() {
+    let unpriced = [
         "unknown-model",
         "gemini-3.1-pro",
         "gemini-3.8-flash-lite",
@@ -525,14 +567,34 @@ fn unknown_and_intentionally_unpriced_models_return_unknown_cost() {
         "gemini-3.8-flash-lite-tts",
         "gpt-6-cyber",
         "gemini-3-flash-a",
-    ] {
-        let cost = estimate_cost_at("test", Some(&model(name)), &usage, &at);
+    ];
+    let mut file: Value =
+        serde_json::from_str(embedded_pricing_text()).expect("embedded pricing.json is JSON");
+    file["models"]
+        .as_object_mut()
+        .expect("models")
+        .retain(|name, _| !unpriced.contains(&name.as_str()));
+    file["equivalents"]
+        .as_object_mut()
+        .expect("equivalents")
+        .retain(|name, periods| {
+            !unpriced.contains(&name.as_str())
+                && !periods.as_array().expect("periods").iter().any(|period| {
+                    unpriced.contains(&period["model"].as_str().expect("equivalent target"))
+                })
+        });
+    let table = PricingTable::parse(&file.to_string()).expect("valid pricing file");
+
+    let usage = million_of_each();
+    let at = midnight(day(2026, 11, 18));
+    for name in unpriced {
+        let cost = table.estimate_cost_at("test", Some(&model(name)), &usage, &at);
         assert_eq!(cost.estimated_api_equivalent_usd, None, "{name}");
         assert_eq!(cost.estimated_api_equivalent_micro_usd, None, "{name}");
         assert_eq!(cost.pricing_source.as_deref(), Some("unknown"), "{name}");
         assert_eq!(cost.confidence, Confidence::Low, "{name}");
         assert_eq!(
-            pricing_for_model_on(name, day(2026, 11, 18)),
+            table.pricing_for_model_on(name, day(2026, 11, 18)),
             None,
             "{name}"
         );
