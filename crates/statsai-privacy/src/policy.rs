@@ -198,4 +198,137 @@ mod tests {
             "call  Ａ"
         );
     }
+
+    fn span(
+        start: usize,
+        end: usize,
+        category: PrivacyCategory,
+        detector: DetectorKind,
+    ) -> DetectedSpan {
+        DetectedSpan {
+            start,
+            end,
+            category,
+            detector,
+            confidence: None,
+        }
+    }
+
+    #[test]
+    fn secrets_are_replaced_without_calling_the_alias() {
+        let filtered = filter_text(
+            "token=abc",
+            vec![span(
+                6,
+                9,
+                PrivacyCategory::Secret,
+                DetectorKind::Kingfisher,
+            )],
+            |_, _| panic!("secrets must not be aliased"),
+        )
+        .expect("filter secret");
+
+        assert_eq!(filtered.text, "token=[SECRET]");
+        assert_eq!(filtered.replacements[0].replacement, "[SECRET]");
+    }
+
+    #[test]
+    fn non_secret_replacements_use_zero_padded_category_aliases() {
+        let filtered = filter_text(
+            "mail person@example.com",
+            vec![span(
+                5,
+                23,
+                PrivacyCategory::Email,
+                DetectorKind::OpenAiPrivacyFilter,
+            )],
+            |category, value| {
+                assert_eq!(category, PrivacyCategory::Email);
+                assert_eq!(value, "person@example.com");
+                Ok(7)
+            },
+        )
+        .expect("filter email");
+
+        assert_eq!(filtered.text, "mail [EMAIL_000007]");
+    }
+
+    #[test]
+    fn touching_spans_stay_separate_replacements() {
+        let filtered = filter_text(
+            "abcdef",
+            vec![
+                span(
+                    0,
+                    3,
+                    PrivacyCategory::Email,
+                    DetectorKind::OpenAiPrivacyFilter,
+                ),
+                span(
+                    3,
+                    6,
+                    PrivacyCategory::Person,
+                    DetectorKind::OpenAiPrivacyFilter,
+                ),
+            ],
+            |_, _| Ok(1),
+        )
+        .expect("filter touching spans");
+
+        assert_eq!(filtered.text, "[EMAIL_000001][PERSON_000001]");
+        assert_eq!(filtered.replacements.len(), 2);
+    }
+
+    #[test]
+    fn path_category_outranks_person_on_overlap() {
+        let filtered = filter_text(
+            "/tmp/project",
+            vec![
+                span(0, 12, PrivacyCategory::Person, DetectorKind::Kingfisher),
+                span(
+                    0,
+                    12,
+                    PrivacyCategory::Path,
+                    DetectorKind::OpenAiPrivacyFilter,
+                ),
+            ],
+            |_, _| Ok(1),
+        )
+        .expect("filter overlapping path");
+
+        assert_eq!(filtered.text, "[PATH_000001]");
+        assert_eq!(filtered.replacements[0].category, PrivacyCategory::Path);
+    }
+
+    #[test]
+    fn kingfisher_outranks_structured_when_categories_tie() {
+        let filtered = filter_text(
+            "/tmp/project",
+            vec![
+                span(0, 12, PrivacyCategory::Path, DetectorKind::Structured),
+                span(0, 12, PrivacyCategory::Path, DetectorKind::Kingfisher),
+            ],
+            |_, _| Ok(1),
+        )
+        .expect("filter tied path detectors");
+
+        assert_eq!(filtered.replacements[0].detector, DetectorKind::Kingfisher);
+    }
+
+    #[test]
+    fn normalization_covers_host_path_and_ip_address() {
+        let cases = [
+            (PrivacyCategory::Host, " Example.COM ", "example.com"),
+            (PrivacyCategory::Path, r"C:\Users\name", "C:/Users/name"),
+            (PrivacyCategory::IpAddress, "2001:0db8::1", "2001:db8::1"),
+            (PrivacyCategory::IpAddress, "not-an-ip", "not-an-ip"),
+        ];
+        for (category, input, expected) in cases {
+            assert_eq!(
+                normalize_private_value(category, input),
+                expected,
+                "{category:?} {input}"
+            );
+        }
+    }
 }

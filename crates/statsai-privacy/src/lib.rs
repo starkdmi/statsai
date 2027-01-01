@@ -365,4 +365,39 @@ mod tests {
         let error = detectors.detect("é").unwrap_err();
         assert!(matches!(error, PrivacyError::InvalidSpan));
     }
+
+    #[test]
+    fn empty_spans_and_spans_past_the_text_fail_closed() {
+        let text = "abc";
+        let cases = [(1, 1), (0, 4), (3, 3)];
+        for (start, end) in cases {
+            let span = DetectedSpan {
+                start,
+                end,
+                category: PrivacyCategory::Secret,
+                detector: DetectorKind::Kingfisher,
+                confidence: None,
+            };
+            assert!(
+                matches!(span.validate_for(text), Err(PrivacyError::InvalidSpan)),
+                "{start}..{end}"
+            );
+        }
+        DetectedSpan {
+            start: 0,
+            end: 3,
+            category: PrivacyCategory::Secret,
+            detector: DetectorKind::Kingfisher,
+            confidence: None,
+        }
+        .validate_for(text)
+        .expect("full span is valid");
+    }
+
+    #[test]
+    fn detector_set_rejects_a_batch_result_count_mismatch() {
+        let mut detectors = PrivacyDetectorSet::new(vec![Box::new(ExtraResultDetector)]);
+        let error = detectors.detect_batch(&["one"]).unwrap_err();
+        assert!(matches!(error, PrivacyError::Protocol(_)));
+    }
 }
