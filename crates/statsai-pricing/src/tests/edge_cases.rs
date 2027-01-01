@@ -192,6 +192,13 @@ fn every_dated_price_change_applies_on_its_utc_day() {
                 table.pricing_for_model_on(target, from),
                 "{name} on {from} prices as {target}"
             );
+            // Rates can match across a repoint; the model that supplies them cannot.
+            for (date, expected) in [(before, previous_target), (from, target)] {
+                let (priced_as, _) = table
+                    .priced_entry(name, date)
+                    .unwrap_or_else(|| panic!("{name} priced on {date}"));
+                assert_eq!(priced_as, expected, "{name} on {date}");
+            }
             assert!(pricing_changes_between(name, before, from), "{name}");
         }
     }
