@@ -292,3 +292,104 @@ fn grok_build_keeps_aggregate_prompt_context_conservative() {
         Some("xai_api_pricing:grok-4.6:prompt_context_token_footprint")
     );
 }
+
+#[test]
+fn grok_session_crossing_midnight_keeps_start_and_end_on_their_days() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let session = dir
+        .path()
+        .join("sessions")
+        .join("%2Fworkspace")
+        .join("session-midnight");
+    std::fs::create_dir_all(&session).expect("session dir");
+    std::fs::write(
+        session.join("summary.json"),
+        serde_json::json!({
+            "info": {"id": "session-midnight", "cwd": dir.path()},
+            "created_at": "2026-01-05T23:30:00Z",
+            "updated_at": "2026-01-06T00:30:00Z",
+            "current_model_id": "grok-4.6",
+            "chat_format_version": 1
+        })
+        .to_string(),
+    )
+    .expect("summary");
+    std::fs::write(
+        session.join("signals.json"),
+        serde_json::json!({
+            "turnCount": 1,
+            "contextTokensUsed": 1_000
+        })
+        .to_string(),
+    )
+    .expect("signals");
+    let source = SourceLocation::local_adapter(
+        GROK_BUILD_PROVIDER,
+        "test",
+        "0",
+        dir.path(),
+        LocationOrigin::Configured,
+    );
+
+    let scan = scan_grok_build_source(&GrokBuildAdapter, &source, &options()).expect("scan");
+
+    assert_eq!(scan.summaries.len(), 1);
+    assert_eq!(
+        scan.summaries[0]
+            .observed_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "2026-01-06T00:30:00Z"
+    );
+    assert_eq!(scan.task_spans.len(), 1);
+    let span = &scan.task_spans[0];
+    assert_eq!(
+        span.started_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "2026-01-05T23:30:00Z"
+    );
+    assert_eq!(
+        span.ended_at
+            .expect("ended")
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "2026-01-06T00:30:00Z"
+    );
+}
+
+#[test]
+fn grok_scan_accepts_a_source_path_that_already_ends_in_sessions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sessions = dir.path().join("sessions");
+    let session = sessions.join("%2Fworkspace").join("session-root");
+    std::fs::create_dir_all(&session).expect("session dir");
+    std::fs::write(
+        session.join("summary.json"),
+        serde_json::json!({
+            "info": {"id": "session-root", "cwd": dir.path()},
+            "updated_at": "2026-06-09T13:53:52Z",
+            "current_model_id": "grok-4.6"
+        })
+        .to_string(),
+    )
+    .expect("summary");
+    std::fs::write(
+        session.join("signals.json"),
+        serde_json::json!({
+            "turnCount": 1,
+            "contextTokensUsed": 1_000
+        })
+        .to_string(),
+    )
+    .expect("signals");
+    let source = SourceLocation::local_adapter(
+        GROK_BUILD_PROVIDER,
+        "test",
+        "0",
+        &sessions,
+        LocationOrigin::Configured,
+    );
+
+    let scan = scan_grok_build_source(&GrokBuildAdapter, &source, &options()).expect("scan");
+
+    assert_eq!(scan.summaries.len(), 1);
+    assert_eq!(scan.summaries[0].usage.input_tokens, Some(1_000));
+}

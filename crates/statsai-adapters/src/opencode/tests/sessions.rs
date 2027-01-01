@@ -547,3 +547,140 @@ fn opencode_rescan_on_another_checkout_leaves_the_branch_unset() {
         assert_eq!(project.branch_hash, None, "checked out on {checkout}");
     }
 }
+
+fn opencode_session_schema(connection: &Connection) {
+    connection
+        .execute_batch(
+            "CREATE TABLE session (
+                id TEXT PRIMARY KEY,
+                title TEXT,
+                model TEXT,
+                cost REAL,
+                tokens_input INTEGER NOT NULL,
+                tokens_output INTEGER NOT NULL,
+                tokens_reasoning INTEGER NOT NULL,
+                tokens_cache_read INTEGER NOT NULL,
+                tokens_cache_write INTEGER NOT NULL,
+                time_created INTEGER NOT NULL,
+                time_updated INTEGER NOT NULL,
+                directory TEXT
+            );",
+        )
+        .expect("schema");
+}
+
+fn insert_opencode_session(
+    connection: &Connection,
+    session_id: &str,
+    created_ms: i64,
+    updated_ms: i64,
+    directory: &str,
+) {
+    connection
+        .execute(
+            "INSERT INTO session VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            rusqlite::params![
+                session_id,
+                "Edge session",
+                r#"{"id":"grok-4.6","providerID":"xai"}"#,
+                0.0_f64,
+                100_i64,
+                20_i64,
+                0_i64,
+                0_i64,
+                0_i64,
+                created_ms,
+                updated_ms,
+                directory,
+            ],
+        )
+        .expect("insert");
+}
+
+fn millis(stamp: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(stamp)
+        .expect("timestamp")
+        .timestamp_millis()
+}
+
+#[test]
+fn opencode_session_crossing_midnight_keeps_start_and_end() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("opencode.db");
+    let connection = Connection::open(&db_path).expect("db");
+    opencode_session_schema(&connection);
+    insert_opencode_session(
+        &connection,
+        "ses_midnight",
+        millis("2026-01-05T23:30:00Z"),
+        millis("2026-01-06T00:30:00Z"),
+        &dir.path().to_string_lossy(),
+    );
+    drop(connection);
+    let source = SourceLocation::local_adapter(
+        OPENCODE_PROVIDER,
+        "test",
+        "0",
+        dir.path(),
+        LocationOrigin::Configured,
+    );
+
+    let scan = scan_opencode_source(&OpenCodeAdapter, &source, &options()).expect("scan");
+
+    assert_eq!(scan.events.len(), 1);
+    let event = &scan.events[0];
+    assert_eq!(
+        event
+            .session
+            .started_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "2026-01-05T23:30:00Z"
+    );
+    assert_eq!(
+        event
+            .session
+            .ended_at
+            .expect("ended")
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "2026-01-06T00:30:00Z"
+    );
+    assert_eq!(
+        event
+            .created_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        "2026-01-06T00:30:00Z"
+    );
+}
+
+#[test]
+fn opencode_reads_session_rows_that_exist_only_in_the_wal() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db_path = dir.path().join("opencode.db");
+    let writer = Connection::open(&db_path).expect("db");
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .expect("wal");
+    opencode_session_schema(&writer);
+    insert_opencode_session(
+        &writer,
+        "ses_wal",
+        millis("2026-01-05T10:00:00Z"),
+        millis("2026-01-05T10:01:00Z"),
+        &dir.path().to_string_lossy(),
+    );
+    assert!(dir.path().join("opencode.db-wal").is_file());
+    let source = SourceLocation::local_adapter(
+        OPENCODE_PROVIDER,
+        "test",
+        "0",
+        dir.path(),
+        LocationOrigin::Configured,
+    );
+
+    // The writer stays open, so the inserted session is only in the WAL.
+    let scan = scan_opencode_source(&OpenCodeAdapter, &source, &options()).expect("scan");
+
+    assert_eq!(scan.events.len(), 1);
+    assert_eq!(scan.events[0].usage.input_tokens, Some(100));
+    drop(writer);
+}

@@ -320,3 +320,168 @@ fn a_charged_row_is_not_counted_as_unpriced() {
     // Every model here either prices from the catalog or carries a real charge.
     assert!(unpriced.is_empty(), "{unpriced:?}");
 }
+
+fn parse_csv_text(contents: &str) -> CursorImportReport {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("usage-events.csv");
+    std::fs::write(&path, contents).expect("write csv");
+    parse_cursor_usage_csv(&path, &options()).expect("parse cursor csv")
+}
+
+const CURSOR_ROW: &str = "\"2026-01-05T10:20:00.000Z\",\"bc-fixture-0001\",\"\",\"Included\",\"cursor-grok-4.6-high\",\"No\",\"1000\",\"2000\",\"3000\",\"4000\",\"10000\",\"Included\"";
+
+#[test]
+fn cursor_header_column_order_does_not_change_the_parsed_row() {
+    let report = parse_csv_text(
+        "Total Tokens,Cost,Model,Date,Output Tokens,Cache Read,Input (w/o Cache Write),Input (w/ Cache Write),Max Mode,Kind,Automation ID,Cloud Agent ID\n\
+         \"10000\",\"Included\",\"cursor-grok-4.6-high\",\"2026-01-05T10:20:00.000Z\",\"4000\",\"3000\",\"2000\",\"1000\",\"No\",\"Included\",\"\",\"bc-fixture-0001\"\n",
+    );
+
+    assert_eq!(report.events.len(), 1);
+    assert_eq!(report.rows_skipped, 0);
+    let event = event_for(&report, "cursor-grok-4.6-high");
+    assert_eq!(event.usage.input_tokens, Some(2000));
+    assert_eq!(event.usage.cache_creation_tokens, Some(1000));
+    assert_eq!(event.usage.cache_read_tokens, Some(3000));
+    assert_eq!(event.usage.output_tokens, Some(4000));
+    assert_eq!(event.usage.total_tokens, Some(10000));
+    assert_eq!(
+        event
+            .created_at
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "2026-01-05T10:20:00.000Z"
+    );
+}
+
+#[test]
+fn cursor_header_names_are_trimmed() {
+    let report = parse_csv_text(&format!(
+        " Date , Cloud Agent ID , Automation ID , Kind , Model , Max Mode , Input (w/ Cache Write) , Input (w/o Cache Write) , Cache Read , Output Tokens , Total Tokens , Cost \n\
+         {CURSOR_ROW}\n"
+    ));
+
+    assert_eq!(report.events.len(), 1);
+    assert_eq!(
+        event_for(&report, "cursor-grok-4.6-high")
+            .usage
+            .total_tokens,
+        Some(10000)
+    );
+}
+
+#[test]
+fn a_header_without_the_model_column_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("usage-events.csv");
+    std::fs::write(
+        &path,
+        "Date,Kind,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+         \"2026-01-05T10:20:00.000Z\",\"Included\",\"No\",\"1000\",\"2000\",\"3000\",\"4000\",\"10000\",\"Included\"\n",
+    )
+    .expect("write csv");
+
+    let error = parse_cursor_usage_csv(&path, &options()).expect_err("missing Model column");
+    assert!(
+        error.to_string().contains("Model"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn a_header_without_the_total_tokens_column_is_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("usage-events.csv");
+    std::fs::write(
+        &path,
+        "Date,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Cost\n\
+         \"2026-01-05T10:20:00.000Z\",\"Included\",\"cursor-grok-4.6-high\",\"No\",\"1000\",\"2000\",\"3000\",\"4000\",\"Included\"\n",
+    )
+    .expect("write csv");
+
+    let error = parse_cursor_usage_csv(&path, &options()).expect_err("missing Total Tokens column");
+    assert!(
+        error.to_string().contains("Total Tokens"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn cursor_token_counts_accept_thousands_separators() {
+    let report = parse_csv_text(
+        "Date,Cloud Agent ID,Automation ID,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+         \"2026-01-05T10:20:00.000Z\",\"\",\"\",\"Included\",\"cursor-grok-4.6-high\",\"No\",\"1,000\",\"2,000\",\"3,000\",\"4,000\",\"10,000\",\"Included\"\n",
+    );
+
+    let event = event_for(&report, "cursor-grok-4.6-high");
+    assert_eq!(event.usage.input_tokens, Some(2000));
+    assert_eq!(event.usage.cache_creation_tokens, Some(1000));
+    assert_eq!(event.usage.cache_read_tokens, Some(3000));
+    assert_eq!(event.usage.output_tokens, Some(4000));
+    assert_eq!(event.usage.total_tokens, Some(10000));
+}
+
+#[test]
+fn colliding_charged_rows_sum_the_reported_charge() {
+    let report = parse_csv_text(
+        "Date,Cloud Agent ID,Automation ID,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+         \"2026-01-06T12:00:00.000Z\",\"bc-fixture-0010\",\"\",\"Usage-based\",\"cursor-grok-4.6-high\",\"No\",\"1000\",\"2000\",\"3000\",\"4000\",\"10000\",\"$0.1000\"\n\
+         \"2026-01-06T12:00:00.000Z\",\"bc-fixture-0010\",\"\",\"Usage-based\",\"cursor-grok-4.6-high\",\"No\",\"100\",\"200\",\"300\",\"400\",\"1000\",\"$0.2000\"\n",
+    );
+
+    assert_eq!(report.events.len(), 1);
+    let event = event_for(&report, "cursor-grok-4.6-high");
+    assert_eq!(event.usage.total_tokens, Some(11000));
+    assert_eq!(event.cost.provider_reported_micro_usd, Some(300_000));
+}
+
+#[test]
+fn zero_and_negative_costs_are_not_charges() {
+    for cost in ["$0.00", "0", "-1.25", "$-0.50"] {
+        let report = parse_csv_text(&format!(
+            "Date,Cloud Agent ID,Automation ID,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+             \"2026-01-06T12:00:00.000Z\",\"\",\"\",\"Usage-based\",\"cursor-grok-4.6-high\",\"No\",\"1000\",\"2000\",\"3000\",\"4000\",\"10000\",\"{cost}\"\n"
+        ));
+        let event = event_for(&report, "cursor-grok-4.6-high");
+        assert_eq!(
+            event.cost.provider_reported_micro_usd, None,
+            "cost {cost} should not be a charge"
+        );
+    }
+}
+
+#[test]
+fn cursor_rows_on_either_side_of_midnight_stay_distinct() {
+    let report = parse_csv_text(
+        "Date,Cloud Agent ID,Automation ID,Kind,Model,Max Mode,Input (w/ Cache Write),Input (w/o Cache Write),Cache Read,Output Tokens,Total Tokens,Cost\n\
+         \"2026-01-05T23:59:59.999Z\",\"\",\"\",\"Included\",\"cursor-grok-4.6-high\",\"No\",\"1000\",\"2000\",\"3000\",\"4000\",\"10000\",\"Included\"\n\
+         \"2026-01-06T00:00:00.000Z\",\"\",\"\",\"Included\",\"cursor-grok-4.6-high\",\"No\",\"100\",\"200\",\"300\",\"400\",\"1000\",\"Included\"\n",
+    );
+
+    assert_eq!(report.events.len(), 2);
+    let mut stamps: Vec<String> = report
+        .events
+        .iter()
+        .map(|event| {
+            event
+                .created_at
+                .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        })
+        .collect();
+    stamps.sort();
+    assert_eq!(
+        stamps,
+        vec![
+            "2026-01-05T23:59:59.999Z".to_string(),
+            "2026-01-06T00:00:00.000Z".to_string()
+        ]
+    );
+    let (start, end) = report.range.expect("range");
+    assert_eq!(
+        start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "2026-01-05T23:59:59.999Z"
+    );
+    assert_eq!(
+        end.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        "2026-01-06T00:00:00.000Z"
+    );
+}
